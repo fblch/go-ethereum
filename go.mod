@@ -23,7 +23,6 @@ require (
 	github.com/fjl/gencodec v0.0.0-20220412091415-8bb9e558978c
 	// MEMO by Jakub Pajek: update module after updating go to 1.22.0 (go version)
 	//github.com/fjl/gencodec v0.0.0-20250117152317-bc3e1c7619d4
-	github.com/fjl/memsize v0.0.0-20190710130421-bcb5799ab5e5
 	github.com/fsnotify/fsnotify v1.6.0
 	github.com/gballet/go-libpcsclite v0.0.0-20190607065134-2772fd86a8ff
 	github.com/gballet/go-verkle v0.0.0-20220902153445-097bd83b7732

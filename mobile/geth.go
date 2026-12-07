@@ -388,8 +388,6 @@ func NewNode(datadir string, config *NodeConfig) (stack *Node, _ error) {
 	}
 	// ADDED by Jakub Pajek END
 
-	debug.Memsize.Add("node", rawStack)
-
 	var genesis *core.Genesis
 	if config.EthereumGenesis != "" {
 		// Parse the user supplied genesis spec if not mainnet
