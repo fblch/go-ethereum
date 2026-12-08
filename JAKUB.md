@@ -16,6 +16,11 @@
 
 ## Building mobile geth library with patched go1.22.12 compiler
 
+Note: building with a patched compiler is no longer required. Use the official go1.26.0 or newer.
+
+- x/mobile, cmd/cgo: fatal error: bulkBarrierPreWrite: unaligned arguments [#46893](https://github.com/golang/go/issues/46893)
+- cmd/cgo: fix unaligned arguments typedmemmove crash on iOS [Commit d5b9503](https://github.com/golang/go/commit/d5b950399de01a0e28eeb48d2c8474db4aad0e8a)
+
 ### Install Go compiler binaries for bootstrap
 
 Install go1.20.7 compiler using MacPorts:
@@ -33,6 +38,35 @@ go version
 
 For other Go versions check here:\
 https://github.com/macports/macports-ports/commits/master/lang/go
+
+If the above fails with an error similar to:
+
+```console
+--->  Fetching archive for go
+(...)
+--->  Archive not available for go, building locally
+--->  Fetching distfiles for go
+(...)
+Error: Failed to fetch go1.20.7.darwin-arm64.tar.gz: The requested URL returned error: 404
+Error: Failed to fetch go: Failed to fetch distfiles
+Error: See /opt/local/var/macports/logs/_Users_Jakub_Projects_DEVELOPMENT_macports-ports_lang_go/go/main.log for details.
+Error: Follow https://guide.macports.org/#project.tickets if you believe there is a bug.
+Error: Processing of port go failed
+```
+
+Add https://go.dev/dl/ to distfiles mirror and retry:\
+(https://stackoverflow.com/questions/70586615/how-do-you-specify-a-custom-macports-distfiles-mirror):
+
+```console
+sudo vi /opt/local/etc/macports/macports.conf
+
+# For installing older versions of GO lang
+master_site_local       https://go.dev/dl/
+
+:wq!
+
+sudo port install
+```
 
 ### Install a C compiler
 
