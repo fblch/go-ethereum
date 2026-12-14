@@ -57,6 +57,8 @@ type LightChain struct {
 	chainFeed     event.Feed
 	chainSideFeed event.Feed
 	chainHeadFeed event.Feed
+	canoBlockFeed event.Feed // ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+	lostBlockFeed event.Feed // ADDED by Jakub Pajek (subscribe canonical/lost blocks)
 	scope         event.SubscriptionScope
 	genesisBlock  *types.Block
 	forker        *core.ForkChoice
@@ -88,7 +90,9 @@ func NewLightChain(odr OdrBackend, config *params.ChainConfig, engine consensus.
 		blockCache:    lru.NewCache[common.Hash, *types.Block](blockCacheLimit),
 		engine:        engine,
 	}
-	bc.forker = core.NewForkChoice(bc, nil)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//bc.forker = core.NewForkChoice(bc, nil)
+	bc.forker = core.NewForkChoice(bc, nil, nil)
 	var err error
 	bc.hc, err = core.NewHeaderChain(odr.Database(), config, bc.engine, bc.getProcInterrupt)
 	if err != nil {
@@ -492,6 +496,49 @@ func (lc *LightChain) GetHeaderByNumberOdr(ctx context.Context, number uint64) (
 // Config retrieves the header chain's chain configuration.
 func (lc *LightChain) Config() *params.ChainConfig { return lc.hc.Config() }
 
+// MEMO by Jakub Pajek (clique special case)
+// SyncCheckpoint fetches the checkpoint point block header according to
+// the checkpoint provided by the remote peer.
+//
+// Note if we are running the clique, fetches the last epoch snapshot header
+// which covered by checkpoint.
+func (lc *LightChain) SyncCheckpoint(ctx context.Context, checkpoint *params.TrustedCheckpoint) bool {
+	// Ensure the remote checkpoint head is ahead of us
+	head := lc.CurrentHeader().Number.Uint64()
+
+	latest := (checkpoint.SectionIndex+1)*lc.indexerConfig.ChtSize - 1
+	// MODIFIED by Jakub Pajek BEG (clique config: min stall period)
+	//if clique := lc.hc.Config().Clique; clique != nil {
+	if cliqueCfg := lc.hc.Config().Clique; cliqueCfg != nil {
+		//latest -= latest % clique.Epoch // epoch snapshot for clique
+		// MODIFIED by Jakub Pajek (clique config: variable period)
+		// How to handle variable epoch changing with the number of sealers?
+		cliqueEpoch := cliqueCfg[0].Epoch
+		if cliqueEpoch == 0 {
+			cliqueEpoch = params.CliqueEpoch
+		}
+		latest -= latest % cliqueEpoch // epoch snapshot for clique
+	}
+	// MODIFIED by Jakub Pajek END (clique config: min stall period)
+	if head >= latest {
+		return true
+	}
+	// Retrieve the latest useful header and update to it
+	if header, err := GetHeaderByNumber(ctx, lc.odr, latest); header != nil && err == nil {
+		lc.chainmu.Lock()
+		defer lc.chainmu.Unlock()
+
+		// Ensure the chain didn't move past the latest block while retrieving it
+		if lc.hc.CurrentHeader().Number.Uint64() < header.Number.Uint64() {
+			log.Info("Updated latest header based on CHT", "number", header.Number, "hash", header.Hash(), "age", common.PrettyAge(time.Unix(int64(header.Time), 0)))
+			rawdb.WriteHeadHeaderHash(lc.chainDb, header.Hash())
+			lc.hc.SetCurrentHeader(header)
+		}
+		return true
+	}
+	return false
+}
+
 // LockChain locks the chain mutex for reading so that multiple canonical hashes can be
 // retrieved while it is guaranteed that they belong to the same version of the chain
 func (lc *LightChain) LockChain() {
@@ -518,6 +565,18 @@ func (lc *LightChain) SubscribeChainSideEvent(ch chan<- core.ChainSideEvent) eve
 	return lc.scope.Track(lc.chainSideFeed.Subscribe(ch))
 }
 
+// ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+// SubscribeCanonicalBlockEvent registers a subscription of CanonicalBlockEvent.
+func (lc *LightChain) SubscribeCanonicalBlockEvent(ch chan<- core.CanonicalBlockEvent) event.Subscription {
+	return lc.scope.Track(lc.canoBlockFeed.Subscribe(ch))
+}
+
+// ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+// SubscribeLostBlockEvent registers a subscription of LostBlockEvent.
+func (lc *LightChain) SubscribeLostBlockEvent(ch chan<- core.LostBlockEvent) event.Subscription {
+	return lc.scope.Track(lc.lostBlockFeed.Subscribe(ch))
+}
+
 // SubscribeLogsEvent implements the interface of filters.Backend
 // LightChain does not send logs events, so return an empty subscription.
 func (lc *LightChain) SubscribeLogsEvent(ch chan<- []*types.Log) event.Subscription {
@@ -528,4 +587,20 @@ func (lc *LightChain) SubscribeLogsEvent(ch chan<- []*types.Log) event.Subscript
 // LightChain does not send core.RemovedLogsEvent, so return an empty subscription.
 func (lc *LightChain) SubscribeRemovedLogsEvent(ch chan<- core.RemovedLogsEvent) event.Subscription {
 	return lc.scope.Track(new(event.Feed).Subscribe(ch))
+}
+
+// DisableCheckFreq disables header validation. This is used for ultralight mode.
+func (lc *LightChain) DisableCheckFreq() {
+	atomic.StoreInt32(&lc.disableCheckFreq, 1)
+}
+
+// EnableCheckFreq enables header validation.
+func (lc *LightChain) EnableCheckFreq() {
+	atomic.StoreInt32(&lc.disableCheckFreq, 0)
+}
+
+// ADDED by Jakub Pajek (clique config: variable period)
+// IsStub returns true when using a stub chain header reader during tests
+func (hc *LightChain) IsStub() bool {
+	return false
 }

@@ -19,11 +19,14 @@ package clique
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"math/rand"
+	"sort"
 	"sync"
 	"time"
 
@@ -33,7 +36,7 @@ import (
 	lru "github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/misc"
-	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -48,7 +51,6 @@ import (
 
 const (
 	checkpointInterval = 1024 // Number of blocks after which to save the vote snapshot to the database
-	inmemorySnapshots  = 128  // Number of recent vote snapshots to keep in memory
 	inmemorySignatures = 4096 // Number of recent block signatures to keep in memory
 
 	wiggleTime = 500 * time.Millisecond // Random delay (per signer) to allow concurrent signers
@@ -56,18 +58,15 @@ const (
 
 // Clique proof-of-authority protocol constants.
 var (
-	epochLength = uint64(30000) // Default number of blocks after which to checkpoint and reset the pending votes
+	proposalVoterVote  = uint64(params.CliqueExtraVoterVote)  // Magic proposal number to vote on adding a new voter
+	proposalSignerVote = uint64(params.CliqueExtraSignerVote) // Magic proposal number to vote on adding a new signer
+	proposalDropVote   = uint64(params.CliqueExtraDropVote)   // Magic proposal number to vote on removing a voter/signer
 
-	extraVanity = 32                     // Fixed number of extra-data prefix bytes reserved for signer vanity
-	extraSeal   = crypto.SignatureLength // Fixed number of extra-data suffix bytes reserved for signer seal
+	nonceNone = hexutil.MustDecode("0x0000000000000000") // Nonce field reserved for future use
 
-	nonceAuthVote = hexutil.MustDecode("0xffffffffffffffff") // Magic nonce number to vote on adding a new signer
-	nonceDropVote = hexutil.MustDecode("0x0000000000000000") // Magic nonce number to vote on removing a signer.
+	uncleHash = types.CalcUncleHash(nil) // Always Keccak256(RLP([])) as uncles are meaningless outside of PoW
 
-	uncleHash = types.CalcUncleHash(nil) // Always Keccak256(RLP([])) as uncles are meaningless outside of PoW.
-
-	diffInTurn = big.NewInt(2) // Block difficulty for in-turn signatures
-	diffNoTurn = big.NewInt(1) // Block difficulty for out-of-turn signatures
+	diffInvalid = big.NewInt(0) // Block difficulty must be greater than zero
 )
 
 // Various error messages to mark blocks invalid. These should be private to
@@ -79,18 +78,6 @@ var (
 	// that is not part of the local blockchain.
 	errUnknownBlock = errors.New("unknown block")
 
-	// errInvalidCheckpointBeneficiary is returned if a checkpoint/epoch transition
-	// block has a beneficiary set to non-zeroes.
-	errInvalidCheckpointBeneficiary = errors.New("beneficiary in checkpoint block non-zero")
-
-	// errInvalidVote is returned if a nonce value is something else that the two
-	// allowed constants of 0x00..0 or 0xff..f.
-	errInvalidVote = errors.New("vote nonce not 0x00..0 or 0xff..f")
-
-	// errInvalidCheckpointVote is returned if a checkpoint/epoch transition block
-	// has a vote nonce set to non-zeroes.
-	errInvalidCheckpointVote = errors.New("vote nonce in checkpoint block non-zero")
-
 	// errMissingVanity is returned if a block's extra-data section is shorter than
 	// 32 bytes, which is required to store the signer vanity.
 	errMissingVanity = errors.New("extra-data 32 byte vanity prefix missing")
@@ -99,17 +86,43 @@ var (
 	// to contain a 65 byte secp256k1 signature.
 	errMissingSignature = errors.New("extra-data 65 byte signature suffix missing")
 
-	// errExtraSigners is returned if non-checkpoint block contain signer data in
-	// their extra-data fields.
-	errExtraSigners = errors.New("non-checkpoint block contains extra signer list")
+	// errInvalidVotes is returned if a non-checkpoint block contains
+	// an invalid list of votes (i.e. non divisible by 20+1 bytes).
+	errInvalidVotes = errors.New("invalid votes list in extra-data")
 
-	// errInvalidCheckpointSigners is returned if a checkpoint block contains an
-	// invalid list of signers (i.e. non divisible by 20 bytes).
-	errInvalidCheckpointSigners = errors.New("invalid signer list on checkpoint block")
+	// errOverflowVotes is returned if a post-PrivateHardFork2 non-checkpoint block contains
+	// a too long list of votes  (i.e. the number of votes exceeds params.CliqueMaxVoteCount).
+	errOverflowVotes = errors.New("too long votes list in extra-data")
 
-	// errMismatchingCheckpointSigners is returned if a checkpoint block contains a
-	// list of signers different than the one the local node calculated.
-	errMismatchingCheckpointSigners = errors.New("mismatching signer list on checkpoint block")
+	// errForbiddenVotes is returned if a votes list in extra contains a forbidden combination
+	// of votes (i.e. vote on dropping self, as wel as other votes)
+	errForbiddenVotes = errors.New("forbidden votes combination in extra-data")
+
+	// errSealerRingVotes is returned if a post-PrivateHardFork2 non-checkpoint block in the sealer
+	// ring contains votes (post PrivateHardFork2, voting is allowed only in the voter ring).
+	errSealerRingVotes = errors.New("sealer ring block contains votes")
+
+	// errInvalidVote is returned if a vote marker value in extra is something else than the three
+	// allowed constants of 0x00, 0x01, 0x02.
+	errInvalidVote = errors.New("invalid vote marker in extra-data")
+
+	// errDuplicateVote is returned if a votes list in extra contains more than one
+	// vote on any given address.
+	errDuplicateVote = errors.New("duplicate vote in extra-data")
+
+	// errInvalidCheckpointPermissions is returned if a checkpoint block contains
+	// an invalid list of permissions (i.e. non divisible by 20+1 bytes).
+	errInvalidCheckpointPermissions = errors.New("invalid permissions list on checkpoint block")
+
+	// errMismatchingCheckpointPermissions is returned if a checkpoint block contains
+	// a list of permissions different than the one the local node calculated.
+	errMismatchingCheckpointPermissions = errors.New("mismatching permissions list on checkpoint block")
+
+	// errInvalidBeneficiary is returned if a block's beneficiary is non-zero.
+	errInvalidBeneficiary = errors.New("non-zero beneficiary")
+
+	// errInvalidNonce is returned if a block's nonce is non-zero.
+	errInvalidNonce = errors.New("non-zero nonce")
 
 	// errInvalidMixDigest is returned if a block's mix digest is non-zero.
 	errInvalidMixDigest = errors.New("non-zero mix digest")
@@ -117,20 +130,31 @@ var (
 	// errInvalidUncleHash is returned if a block contains an non-empty uncle list.
 	errInvalidUncleHash = errors.New("non empty uncle hash")
 
-	// errInvalidDifficulty is returned if the difficulty of a block neither 1 or 2.
+	// errInvalidDifficulty is returned if the difficulty of a block is nil, zero or negative.
 	errInvalidDifficulty = errors.New("invalid difficulty")
 
 	// errWrongDifficulty is returned if the difficulty of a block doesn't match the
 	// turn of the signer.
 	errWrongDifficulty = errors.New("wrong difficulty")
 
+	// errWrongDifficultySealerRing is returned if the difficulty of a block in the sealer ring
+	// is out of range of allowed difficulties in that ring.
+	errWrongDifficultySealerRing = errors.New("out of range difficulty for the sealer ring")
+
+	// errWrongDifficultyVoterRing is returned if the difficulty of a block in the voter ring
+	// is out of range of allowed difficulties in that ring.
+	errWrongDifficultyVoterRing = errors.New("out of range difficulty for the voter ring")
+
 	// errInvalidTimestamp is returned if the timestamp of a block is lower than
 	// the previous block's timestamp + the minimum block period.
 	errInvalidTimestamp = errors.New("invalid timestamp")
 
-	// errInvalidVotingChain is returned if an authorization list is attempted to
+	// errInvalidVotingChain is returned if a permissions list is attempted to
 	// be modified via out-of-range or non-contiguous headers.
 	errInvalidVotingChain = errors.New("invalid voting chain")
+
+	// errUnauthorizedVoter is returned if a vote is cast by a non-authorized entity.
+	errUnauthorizedVoter = errors.New("unauthorized voter")
 
 	// errUnauthorizedSigner is returned if a header is signed by a non-authorized entity.
 	errUnauthorizedSigner = errors.New("unauthorized signer")
@@ -151,10 +175,10 @@ func ecrecover(header *types.Header, sigcache *sigLRU) (common.Address, error) {
 		return address, nil
 	}
 	// Retrieve the signature from the header extra-data
-	if len(header.Extra) < extraSeal {
+	if len(header.Extra) < params.CliqueExtraSeal {
 		return common.Address{}, errMissingSignature
 	}
-	signature := header.Extra[len(header.Extra)-extraSeal:]
+	signature := header.Extra[len(header.Extra)-params.CliqueExtraSeal:]
 
 	// Recover the public key and the Ethereum address
 	pubkey, err := crypto.Ecrecover(SealHash(header).Bytes(), signature)
@@ -168,44 +192,304 @@ func ecrecover(header *types.Header, sigcache *sigLRU) (common.Address, error) {
 	return signer, nil
 }
 
+// Proposal represents a single proposal that an authorized voter will vote on
+// to modify the list of permissions.
+type Proposal struct {
+	Block    uint64 `json:"block"`    // Block number the proposal came in (expire old proposals)
+	Proposal uint64 `json:"proposal"` // Whether to authorize or deauthorize the voted account
+}
+
+// Proposals represents a mapping of addresses to its proposals.
+type Proposals map[common.Address]Proposal
+
+// EncodeRLP implements rlp.Encoder.
+func (p Proposals) EncodeRLP(w io.Writer) error {
+	version := uint64(1)
+	if err := rlp.Encode(w, version); err != nil {
+		return err
+	}
+	for address := range p {
+		if err := rlp.Encode(w, address); err != nil {
+			return err
+		}
+		if err := rlp.Encode(w, p[address]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DecodeRLP implements rlp.Decoder.
+func (p Proposals) DecodeRLP(s *rlp.Stream) error {
+	var version uint64
+	if err := s.Decode(&version); err != nil {
+		return err
+	}
+	for {
+		var address common.Address
+		if err := s.Decode(&address); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return err
+		}
+		var proposal Proposal
+		if err := s.Decode(&proposal); err != nil {
+			return err
+		}
+		p[address] = proposal
+	}
+	return nil
+}
+
+// Config are the consensus unrelated configuration parameters of Clique.
+type Config struct {
+	VoterMode bool // Flag specifying whether the engine should run in a voter mode (i.e. enable additional logic for proposals)
+
+	SnapshotCacheSize  int // Maximal size of memory in megabytes allowed for snapshot cache
+	SnapshotCacheCount int // Maximal number of recent snapshots to keep in snapshot cache
+}
+
 // Clique is the proof-of-authority consensus engine proposed to support the
 // Ethereum testnet following the Ropsten attacks.
 type Clique struct {
-	config *params.CliqueConfig // Consensus engine configuration parameters
-	db     ethdb.Database       // Database to store and retrieve snapshot checkpoints
+	config  params.CliqueConfig // Consensus protocol configuration parameters
+	options Config              // Consensus protocol unrelated configuration parameters
+	db      ethdb.Database      // Database to store and retrieve snapshot checkpoints
 
-	recents    *lru.Cache[common.Hash, *Snapshot] // Snapshots for recent block to speed up reorgs
-	signatures *sigLRU                            // Signatures of recent blocks to speed up mining
-
-	proposals map[common.Address]bool // Current list of proposals we are pushing
+	recents    *lru.SizeCountConstrainedCache[common.Hash, *Snapshot] // Snapshots for recent block to speed up reorgs
+	signatures *sigLRU                                                // Signatures of recent blocks to speed up mining
 
 	signer common.Address // Ethereum address of the signing key
 	signFn SignerFn       // Signer function to authorize hashes with
+
+	// The fields below are for voter nodes only
+	proposals   Proposals     // Current list of proposals the voter is pushing
+	proposalsCh chan struct{} // Channel for signaling to the worker that the list of proposals has been modified and needs to be saved to disk
+	exitCh      chan struct{} // Channel for signaling to the worker that it should exit
+
 	lock   sync.RWMutex   // Protects the signer and proposals fields
+	closer sync.Once      // Sync object to ensure we only ever close once
+	pend   sync.WaitGroup // Wait group for waiting for the worker to exit
 
 	// The fields below are for testing only
-	fakeDiff bool // Skip difficulty verifications
+	fakeDiff      bool // Skip difficulty verifications
+	fakeRewards   bool // Skip accumulating the block rewards
+	fakeVoterRing bool // Set the ring for the genesis block (the sealer ring or the voter ring)
+}
+
+// loadProposals loads existing proposals from the database.
+func loadProposals(db ethdb.Database) (Proposals, error) {
+	// Migrate from JSON encoded proposals to RLP encoded proposals
+	has, err := db.Has(rawdb.CliqueProposalsJsonKey)
+	if err != nil {
+		return nil, err
+	}
+	// Proposals are RLP encoded
+	if !has {
+		return loadProposalsRlp(db)
+	} else
+	// Proposals are JSON encoded
+	{
+		// Load JSON encoded proposals
+		proposals, err := loadProposalsJson(db)
+		if err != nil {
+			return nil, err
+		}
+		// Migrate to RLP encoded proposals
+		buf := new(bytes.Buffer)
+		if err := rlp.Encode(buf, proposals); err != nil {
+			return nil, err
+		}
+		if err := db.Put(rawdb.CliqueProposalsRlpKey, buf.Bytes()); err != nil {
+			return nil, err
+		}
+		// Remove JSON encoded proposals
+		if err := db.Delete(rawdb.CliqueProposalsJsonKey); err != nil {
+			return nil, err
+		}
+		return proposals, nil
+	}
+}
+
+// loadProposalsJson loads existing proposals from the database
+// and decodes them using JSON encoding.
+func loadProposalsJson(db ethdb.Database) (Proposals, error) {
+	blob, err := db.Get(rawdb.CliqueProposalsJsonKey)
+	if err != nil {
+		return nil, err
+	}
+	var proposals Proposals
+	if err := json.Unmarshal(blob, &proposals); err != nil {
+		return nil, err
+	}
+	return proposals, nil
+}
+
+// loadProposalsRlp loads existing proposals from the database
+// and decodes them using RLP encoding.
+func loadProposalsRlp(db ethdb.Database) (Proposals, error) {
+	blob, err := db.Get(rawdb.CliqueProposalsRlpKey)
+	if err != nil {
+		return nil, err
+	}
+	proposals := make(Proposals)
+	if err := rlp.Decode(bytes.NewReader(blob), &proposals); err != nil {
+		return nil, err
+	}
+	return proposals, nil
+}
+
+// storeProposals encodes existing proposals using RLP encoding
+// and inserts the encoded proposals into the database.
+// (assumes that the lock mutex is locked!)
+func (c *Clique) storeProposals() error {
+	buf := new(bytes.Buffer)
+	if err := rlp.Encode(buf, c.proposals); err != nil {
+		return err
+	}
+	return c.db.Put(rawdb.CliqueProposalsRlpKey, buf.Bytes())
+}
+
+// worker implements the worker logic executed in a background thread.
+func (c *Clique) worker() {
+	defer c.pend.Done()
+	for {
+		select {
+		case <-c.proposalsCh:
+			c.lock.RLock()
+			if err := c.storeProposals(); err != nil {
+				log.Error("Failed to store clique proposals to disk", "err", err)
+			} else {
+				log.Trace("Stored clique proposals disk", "count", len(c.proposals))
+			}
+			c.lock.RUnlock()
+
+		case <-c.exitCh:
+			return
+		}
+	}
 }
 
 // New creates a Clique proof-of-authority consensus engine with the initial
-// signers set to the ones provided by the user.
-func New(config *params.CliqueConfig, db ethdb.Database) *Clique {
-	// Set any missing consensus parameters to their defaults
-	conf := *config
-	if conf.Epoch == 0 {
-		conf.Epoch = epochLength
+// permissions set to the ones provided by the user.
+func New(config params.CliqueConfig, options Config, db ethdb.Database) *Clique {
+	if len(config) <= 0 {
+		panic("empty clique config")
 	}
+	// Set any missing consensus parameters to their defaults
+	conf := append([]params.CliqueConfigEntry{}, config...)
+	if conf[0].MaxSealerCount == 0 {
+		conf[0].MaxSealerCount = math.MaxInt
+	}
+	if conf[0].Epoch == 0 {
+		conf[0].Epoch = params.CliqueEpoch
+	}
+	if conf[0].BlockReward == nil {
+		conf[0].BlockReward = params.CliqueBlockReward
+	}
+	if conf[0].VotingRule < 1 {
+		conf[0].VotingRule = params.CliqueVotingRule
+	} else if conf[0].VotingRule == 1 {
+		conf[0].VotingRule = math.MaxInt
+	}
+	if conf[0].VotingRulePrivHardFork2 < 1 {
+		conf[0].VotingRulePrivHardFork2 = params.CliqueVotingRule
+	} else if conf[0].VotingRulePrivHardFork2 == 1 {
+		conf[0].VotingRulePrivHardFork2 = math.MaxInt
+	}
+	if conf[0].MinStallPeriod == 0 {
+		conf[0].MinStallPeriod = params.CliqueMinStallPeriod
+	}
+	if conf[0].MinOfflineTime == 0 {
+		conf[0].MinOfflineTime = params.CliqueMinOfflineTime
+	}
+	if conf[0].MinStrikeCount == 0 {
+		conf[0].MinStrikeCount = params.CliqueMinStrikeCount
+	}
+	for i := 1; i < len(conf); i++ {
+		if conf[i].MaxSealerCount == 0 {
+			conf[i].MaxSealerCount = math.MaxInt
+		}
+		if conf[i].MaxSealerCount <= conf[i-1].MaxSealerCount {
+			panic("maximum sealer count in clique config must be strictly increasing")
+		}
+		if conf[i].Epoch == 0 {
+			conf[i].Epoch = conf[i-1].Epoch
+		}
+		if conf[i].Epoch != conf[i-1].Epoch {
+			panic("variable epoch not supported yet")
+		}
+		if conf[i].BlockReward == nil {
+			conf[i].BlockReward = conf[i-1].BlockReward
+		}
+		if conf[i].VotingRule < 1 {
+			conf[i].VotingRule = conf[i-1].VotingRule
+		} else if conf[i].VotingRule == 1 {
+			conf[i].VotingRule = math.MaxInt
+		}
+		if conf[i].VotingRulePrivHardFork2 < 1 {
+			conf[i].VotingRulePrivHardFork2 = conf[i-1].VotingRulePrivHardFork2
+		} else if conf[i].VotingRulePrivHardFork2 == 1 {
+			conf[i].VotingRulePrivHardFork2 = math.MaxInt
+		}
+		if conf[i].MinStallPeriod == 0 {
+			conf[i].MinStallPeriod = conf[i-1].MinStallPeriod
+		}
+		if conf[i].MinOfflineTime == 0 {
+			conf[i].MinOfflineTime = conf[i-1].MinOfflineTime
+		}
+		if conf[i].MinStrikeCount == 0 {
+			conf[i].MinStrikeCount = conf[i-1].MinStrikeCount
+		}
+	}
+	if conf[len(conf)-1].MaxSealerCount != math.MaxInt {
+		panic("last clique config entry's MaxSealerCount must be set to MaxInt")
+	}
+	// Set any missing consensus unrelated parameters to their defaults
+	if options.SnapshotCacheSize <= 0 {
+		options.SnapshotCacheSize = params.CliqueSnapshotCacheSize
+	}
+	if options.SnapshotCacheCount <= 0 {
+		options.SnapshotCacheCount = params.CliqueSnapshotCacheCount
+	}
+
+	snapshotCacheSize := uint64(options.SnapshotCacheSize) * 1024 * 1024
+	log.Info("Starting Clique engine", "votermode", options.VoterMode, "cachesize", snapshotCacheSize, "cachecount", options.SnapshotCacheCount)
+
 	// Allocate the snapshot caches and create the engine
-	recents := lru.NewCache[common.Hash, *Snapshot](inmemorySnapshots)
+	recents := lru.NewSizeCountConstrainedCache[common.Hash, *Snapshot](snapshotCacheSize, options.SnapshotCacheCount)
 	signatures := lru.NewCache[common.Hash, common.Address](inmemorySignatures)
 
-	return &Clique{
-		config:     &conf,
+	c := &Clique{
+		config:     conf,
+		options:    options,
 		db:         db,
 		recents:    recents,
 		signatures: signatures,
-		proposals:  make(map[common.Address]bool),
 	}
+
+	// Additional initialization for the voter mode
+	if c.options.VoterMode {
+		// If an on-disk proposals can be found, use that
+		proposals, err := loadProposals(db)
+		if err != nil {
+			log.Warn("Failed to load clique proposals from disk", "err", err)
+			proposals = make(Proposals)
+		} else {
+			log.Trace("Loaded clique proposals from disk", "count", len(proposals))
+		}
+
+		c.proposals = proposals
+		c.proposalsCh = make(chan struct{}, 1)
+		c.exitCh = make(chan struct{})
+
+		// Start the background worker
+		c.pend.Add(1)
+		go c.worker()
+	}
+
+	return c
 }
 
 // Author implements consensus.Engine, returning the Ethereum address recovered
@@ -240,7 +524,7 @@ func (c *Clique) VerifyHeaders(chain consensus.ChainHeaderReader, headers []*typ
 	return abort, results
 }
 
-// verifyHeader checks whether a header conforms to the consensus rules.The
+// verifyHeader checks whether a header conforms to the consensus rules. The
 // caller may optionally pass in a batch of parents (ascending order) to avoid
 // looking those up from the database. This is useful for concurrently verifying
 // a batch of new headers.
@@ -254,32 +538,20 @@ func (c *Clique) verifyHeader(chain consensus.ChainHeaderReader, header *types.H
 	if header.Time > uint64(time.Now().Unix()) {
 		return consensus.ErrFutureBlock
 	}
-	// Checkpoint blocks need to enforce zero beneficiary
-	checkpoint := (number % c.config.Epoch) == 0
-	if checkpoint && header.Coinbase != (common.Address{}) {
-		return errInvalidCheckpointBeneficiary
-	}
-	// Nonces must be 0x00..0 or 0xff..f, zeroes enforced on checkpoints
-	if !bytes.Equal(header.Nonce[:], nonceAuthVote) && !bytes.Equal(header.Nonce[:], nonceDropVote) {
-		return errInvalidVote
-	}
-	if checkpoint && !bytes.Equal(header.Nonce[:], nonceDropVote) {
-		return errInvalidCheckpointVote
-	}
 	// Check that the extra-data contains both the vanity and signature
-	if len(header.Extra) < extraVanity {
+	if len(header.Extra) < params.CliqueExtraVanity {
 		return errMissingVanity
 	}
-	if len(header.Extra) < extraVanity+extraSeal {
+	if len(header.Extra) < params.CliqueExtraVanity+params.CliqueExtraSeal {
 		return errMissingSignature
 	}
-	// Ensure that the extra-data contains a signer list on checkpoint, but none otherwise
-	signersBytes := len(header.Extra) - extraVanity - extraSeal
-	if !checkpoint && signersBytes != 0 {
-		return errExtraSigners
+	// Beneficiary must be zero
+	if header.Coinbase != (common.Address{}) {
+		return errInvalidBeneficiary
 	}
-	if checkpoint && signersBytes%common.AddressLength != 0 {
-		return errInvalidCheckpointSigners
+	// Nonce must be zero
+	if !bytes.Equal(header.Nonce[:], nonceNone) {
+		return errInvalidNonce
 	}
 	// Ensure that the mix digest is zero as we don't have fork protection currently
 	if header.MixDigest != (common.Hash{}) {
@@ -291,7 +563,7 @@ func (c *Clique) verifyHeader(chain consensus.ChainHeaderReader, header *types.H
 	}
 	// Ensure that the block's difficulty is meaningful (may not be correct at this point)
 	if number > 0 {
-		if header.Difficulty == nil || (header.Difficulty.Cmp(diffInTurn) != 0 && header.Difficulty.Cmp(diffNoTurn) != 0) {
+		if header.Difficulty == nil || header.Difficulty.Cmp(diffInvalid) <= 0 {
 			return errInvalidDifficulty
 		}
 	}
@@ -299,11 +571,23 @@ func (c *Clique) verifyHeader(chain consensus.ChainHeaderReader, header *types.H
 	if header.GasLimit > params.MaxGasLimit {
 		return fmt.Errorf("invalid gasLimit: have %v, max %v", header.GasLimit, params.MaxGasLimit)
 	}
-	if chain.Config().IsShanghai(header.Number, header.Time) {
-		return errors.New("clique does not support shanghai fork")
+	// Verify that the gasUsed is <= gasLimit
+	if header.GasUsed > header.GasLimit {
+		return fmt.Errorf("invalid gasUsed: have %d, gasLimit %d", header.GasUsed, header.GasLimit)
 	}
-	if chain.Config().IsCancun(header.Number, header.Time) {
-		return errors.New("clique does not support cancun fork")
+	if chain.Config().IsShanghai(header.Time) {
+		return fmt.Errorf("clique does not support shanghai fork")
+	}
+	// Verify the non-existence of withdrawalsHash.
+	if header.WithdrawalsHash != nil {
+		return fmt.Errorf("invalid withdrawalsHash: have %x, expected nil", header.WithdrawalsHash)
+	}
+	if chain.Config().IsCancun(header.Time) {
+		return fmt.Errorf("clique does not support cancun fork")
+	}
+	// Verify the non-existence of excessDataGas
+	if header.ExcessDataGas != nil {
+		return fmt.Errorf("invalid excessDataGas: have %d, expected nil", header.ExcessDataGas)
 	}
 	// All basic checks passed, verify cascading fields
 	return c.verifyCascadingFields(chain, header, parents)
@@ -319,6 +603,12 @@ func (c *Clique) verifyCascadingFields(chain consensus.ChainHeaderReader, header
 	if number == 0 {
 		return nil
 	}
+	// Assemble the snapshot needed to access the current config
+	snap, err := c.snapshot(chain, number-1, header.ParentHash, parents)
+	if err != nil {
+		return err
+	}
+	currConfig := snap.CurrentConfig()
 	// Ensure that the block's timestamp isn't too close to its parent
 	var parent *types.Header
 	if len(parents) > 0 {
@@ -329,13 +619,10 @@ func (c *Clique) verifyCascadingFields(chain consensus.ChainHeaderReader, header
 	if parent == nil || parent.Number.Uint64() != number-1 || parent.Hash() != header.ParentHash {
 		return consensus.ErrUnknownAncestor
 	}
-	if parent.Time+c.config.Period > header.Time {
+	if parent.Time+currConfig.Period > header.Time {
 		return errInvalidTimestamp
 	}
-	// Verify that the gasUsed is <= gasLimit
-	if header.GasUsed > header.GasLimit {
-		return fmt.Errorf("invalid gasUsed: have %d, gasLimit %d", header.GasUsed, header.GasLimit)
-	}
+	// Verify BaseFee and GasLimit
 	if !chain.Config().IsLondon(header.Number) {
 		// Verify BaseFee not present before EIP-1559 fork.
 		if header.BaseFee != nil {
@@ -348,24 +635,55 @@ func (c *Clique) verifyCascadingFields(chain consensus.ChainHeaderReader, header
 		// Verify the header's EIP-1559 attributes.
 		return err
 	}
-	// Retrieve the snapshot needed to verify this header and cache it
-	snap, err := c.snapshot(chain, number-1, header.ParentHash, parents)
-	if err != nil {
-		return err
-	}
-	// If the block is a checkpoint block, verify the signer list
-	if number%c.config.Epoch == 0 {
-		signers := make([]byte, len(snap.Signers)*common.AddressLength)
-		for i, signer := range snap.signers() {
-			copy(signers[i*common.AddressLength:], signer[:])
+	// Ensure that the extra-data size is correct
+	checkpoint := number%currConfig.Epoch == 0
+	extraBytes := len(header.Extra) - params.CliqueExtraVanity - params.CliqueExtraSeal
+	if checkpoint {
+		// For post-PrivateHardFork3 checkpoint blocks, extra-data should be empty
+		if chain.Config().IsPrivateHardFork3(header.Number) {
+			if extraBytes != 0 {
+				return errInvalidCheckpointPermissions
+			}
+		} else
+		// For pre-PrivateHardFork3 checkpoint blocks, extra-data should contain permissions list
+		if extraBytes%(common.AddressLength+1) != 0 {
+			return errInvalidCheckpointPermissions
+
 		}
-		extraSuffix := len(header.Extra) - extraSeal
-		if !bytes.Equal(header.Extra[extraVanity:extraSuffix], signers) {
-			return errMismatchingCheckpointSigners
+	}
+	if !checkpoint {
+		// On non-checkpoint blocks, extra-data can contain optional votes list
+		if extraBytes%(common.AddressLength+1) != 0 {
+			return errInvalidVotes
+		}
+		if chain.Config().IsPrivateHardFork2(header.Number) {
+			// For post-PrivateHardFork2 blocks, verify that the number of votes
+			// included in the header does not exceed the maximum allowance.
+			if voteCount := extraBytes / (common.AddressLength + 1); voteCount > params.CliqueMaxVoteCount {
+				return errOverflowVotes
+			}
+		}
+	}
+	// For pre-PrivateHardFork3 checkpoint blocks, verify the permissions list
+	if !chain.Config().IsPrivateHardFork3(header.Number) && checkpoint {
+		permissions := make([]byte, len(snap.Signers)*(common.AddressLength+1))
+		authorizedSigners := snap.signers()
+		for i := 0; i < len(authorizedSigners); i++ {
+			index := i * (common.AddressLength + 1)
+			copy(permissions[index:], authorizedSigners[i][:])
+			if _, ok := snap.Voters[authorizedSigners[i]]; ok {
+				permissions[index+common.AddressLength] = params.CliqueExtraVoterMarker
+			} else {
+				permissions[index+common.AddressLength] = params.CliqueExtraSignerMarker
+			}
+		}
+		extraSuffix := len(header.Extra) - params.CliqueExtraSeal
+		if !bytes.Equal(header.Extra[params.CliqueExtraVanity:extraSuffix], permissions) {
+			return errMismatchingCheckpointPermissions
 		}
 	}
 	// All basic checks passed, verify the seal and return
-	return c.verifySeal(snap, header, parents)
+	return c.verifySeal(chain, snap, header, parent)
 }
 
 // snapshot retrieves the authorization snapshot at a given point in time.
@@ -393,16 +711,51 @@ func (c *Clique) snapshot(chain consensus.ChainHeaderReader, number uint64, hash
 		// at a checkpoint block without a parent (light client CHT), or we have piled
 		// up more headers than allowed to be reorged (chain reinit from a freezer),
 		// consider the checkpoint trusted and snapshot it.
-		if number == 0 || (number%c.config.Epoch == 0 && (len(headers) > params.FullImmutabilityThreshold || chain.GetHeaderByNumber(number-1) == nil)) {
+		// MEMO by Jakub Pajek (clique config: variable period)
+		// How to handle variable epoch changing with the number of sealers?
+		// MODIFIED by Jakub Pajek (clique bug: incomplete state in checkpoint)
+		//
+		// Problem:
+		// - Risk of consensus split due to incomplete snapshot state being stored in checkpoint blocks.
+		//
+		// Background:
+		// - When new state was added to the snapshot (Voter ring, Offline penalties, etc.),
+		//   required logic to save it to checkpoint blocks was omitted.
+		// - Geth can recreate a snapshot from either the genesis block or one of the checkpoint blocks.
+		// - If a snapshot is recreated from one of the checkpoint block, it will be incomplete,
+		//   thus the state will diverge eventually causing a consensus split.
+		//
+		// Solutions:
+		// - Hotfix:
+		//   - Disable the logic to recreate snapshots from checkpoint blocks.
+		//     - This will drop the light client's CHT sync support
+		//		 (which is already corrupt due to incomplete checkpoints)
+		//     - Might also have inpact on performance when reinitializing chain from a freezer?
+		// - Bugfix:
+		//   - Fix the logic around generating checkpoint blocks (requires a hard fork to deploy)
+		//
+		// References:
+		// https://github.com/fblch/go-ethereum/commit/9f036647e4b3e7c3aa8941dc239f85326a5e5ecd
+		// https://github.com/fblch/go-ethereum/commit/bcfb7f58b93e6fb5f3da0000672adee80fd6a485
+		// https://github.com/fblch/go-ethereum/commit/536b3b416c6ff53ea11a0d29dcc351a6d7919901
+		// https://github.com/fblch/go-ethereum/commit/6eef141aef618afa6bfad885b544f25b68f77cc2
+		//
+		//if number == 0 || (number%c.config[0].Epoch == 0 && (len(headers) > params.FullImmutabilityThreshold || chain.GetHeaderByNumber(number-1) == nil)) {
+		if number == 0 {
 			checkpoint := chain.GetHeaderByNumber(number)
 			if checkpoint != nil {
 				hash := checkpoint.Hash()
 
-				signers := make([]common.Address, (len(checkpoint.Extra)-extraVanity-extraSeal)/common.AddressLength)
+				signers := make([]common.Address, (len(checkpoint.Extra)-params.CliqueExtraVanity-params.CliqueExtraSeal)/(common.AddressLength+1))
+				voters := make([]common.Address, 0, len(signers))
 				for i := 0; i < len(signers); i++ {
-					copy(signers[i][:], checkpoint.Extra[extraVanity+i*common.AddressLength:])
+					index := params.CliqueExtraVanity + i*(common.AddressLength+1)
+					copy(signers[i][:], checkpoint.Extra[index:])
+					if checkpoint.Extra[index+common.AddressLength] == params.CliqueExtraVoterMarker {
+						voters = append(voters, signers[i])
+					}
 				}
-				snap = newSnapshot(c.config, c.signatures, number, hash, signers)
+				snap = newGenesisSnapshot(c.config, c.signatures, number, hash, voters, signers, c.fakeVoterRing)
 				if err := snap.store(c.db); err != nil {
 					return nil, err
 				}
@@ -433,11 +786,12 @@ func (c *Clique) snapshot(chain consensus.ChainHeaderReader, number uint64, hash
 	for i := 0; i < len(headers)/2; i++ {
 		headers[i], headers[len(headers)-1-i] = headers[len(headers)-1-i], headers[i]
 	}
-	snap, err := snap.apply(headers)
+	snap, err := snap.apply(chain.Config(), headers)
 	if err != nil {
 		return nil, err
 	}
 	c.recents.Add(snap.Hash, snap)
+	log.Trace("Added voting snapshot to cache", "size", c.recents.Size(), "count", c.recents.Len(), "number", snap.Number, "hash", snap.Hash)
 
 	// If we've generated a new checkpoint snapshot, save to disk
 	if snap.Number%checkpointInterval == 0 && len(headers) > 0 {
@@ -459,39 +813,179 @@ func (c *Clique) VerifyUncles(chain consensus.ChainReader, block *types.Block) e
 }
 
 // verifySeal checks whether the signature contained in the header satisfies the
-// consensus protocol requirements. The method accepts an optional list of parent
-// headers that aren't yet part of the local blockchain to generate the snapshots
-// from.
-func (c *Clique) verifySeal(snap *Snapshot, header *types.Header, parents []*types.Header) error {
+// consensus protocol requirements.
+func (c *Clique) verifySeal(chain consensus.ChainHeaderReader, snap *Snapshot, header *types.Header, parent *types.Header) error {
 	// Verifying the genesis block is not supported
 	number := header.Number.Uint64()
 	if number == 0 {
 		return errUnknownBlock
 	}
+	// Get the current config
+	var (
+		currConfig     = snap.CurrentConfig()
+		headerHasVotes bool
+		okVoter        bool
+	)
+
 	// Resolve the authorization key and check against signers
 	signer, err := ecrecover(header, c.signatures)
 	if err != nil {
 		return err
 	}
-	if _, ok := snap.Signers[signer]; !ok {
+	if signed, ok := snap.Signers[signer]; !ok {
 		return errUnauthorizedSigner
-	}
-	for seen, recent := range snap.Recents {
-		if recent == signer {
-			// Signer is among recents, only fail if the current block doesn't shift it out
-			if limit := uint64(len(snap.Signers)/2 + 1); seen > number-limit {
+	} else {
+		var (
+			nextNumber uint64
+			nextDiff   *big.Int
+		)
+
+		// If any votes are cast, check the signer against voters (only voters can vote)
+		headerHasVotes = number%currConfig.Epoch != 0 && len(header.Extra)-params.CliqueExtraVanity-params.CliqueExtraSeal > 0
+		_, okVoter = snap.Voters[signer]
+		if headerHasVotes && !okVoter {
+			return errUnauthorizedVoter
+		}
+		// Check in which ring we are currently signing blocks in
+		if !snap.VoterRing {
+			// We are currently signing blocks in the sealer ring.
+			// Check the diffuculty to determine if we want to stay
+			// in the sealer ring or switch to the voter ring.
+			if header.Difficulty.Cmp(snap.maxSealerRingDifficulty()) <= 0 {
+				// We want to stay in the sealer ring
+				// For post-PrivateHardFork2 blocks, check if no votes are cast
+				// (voting is no longer allowed in the sealer ring)
+				if chain.Config().IsPrivateHardFork2(header.Number) && headerHasVotes {
+					return errSealerRingVotes
+				}
+				// Calculate the next signable block number and difficulty for the signer
+				nextNumber = snap.nextSealerRingSignableBlockNumber(signed.LastSignedBlock)
+				nextDiff = snap.calcSealerRingDifficulty(signer)
+			} else if header.Difficulty.Cmp(snap.maxVoterRingDifficulty()) <= 0 {
+				// We want to switch to the voter ring
+				// Check the signer against voters (only voters can switch to the voter ring)
+				if !okVoter {
+					return errUnauthorizedVoter
+				}
+				if chain.Config().IsPrivateHardFork2(header.Number) {
+					// For post-PrivateHardFork2 blocks, the switch is allowed if:
+					// - votes are cast, or
+					// - a sufficiently long stall in block creation occurred
+					if !headerHasVotes &&
+						(currConfig.Period == 0 || header.Time < parent.Time+(currConfig.MinStallPeriod*currConfig.Period)) {
+						return errWrongDifficultySealerRing
+					}
+				} else {
+					// For pre-PrivateHardFork2 blocks, the switch is allowed if:
+					// - a sufficiently long stall in block creation occurred
+					if currConfig.Period == 0 || header.Time < parent.Time+(currConfig.MinStallPeriod*currConfig.Period) {
+						return errWrongDifficultySealerRing
+					}
+				}
+				// Calculate the next signable block number and difficulty for the signer
+				nextNumber = snap.nextVoterRingSignableBlockNumber(signed.LastSignedBlock)
+				nextDiff = snap.calcVoterRingDifficulty(signer)
+			} else if header.Difficulty.Cmp(snap.maxRingBreakerDifficulty()) <= 0 {
+				// We want to preemptively prevent switching to the voter ring
+				// Check the signer against voters (only non-voters can prevent the voter ring)
+				if okVoter {
+					return errUnauthorizedVoter
+				}
+				// Check if a sufficiently long stall in block creation occurred
+				if currConfig.Period == 0 || header.Time < parent.Time+(currConfig.MinStallPeriod*currConfig.Period) {
+					return errWrongDifficultySealerRing
+				}
+				// Calculate the next signable block number and difficulty for the signer
+				nextNumber = snap.nextSealerRingSignableBlockNumber(signed.LastSignedBlock)
+				nextDiff = snap.calcRingBreakerDifficulty(signer)
+			} else {
+				// Difficulties above maxRingBreakerDifficulty are not allowed
+				return errWrongDifficultySealerRing
+			}
+		} else {
+			// We are currently signing blocks in the voter ring.
+			// Check the difficulty to determine if we want to stay
+			// in the voter ring or return to the sealer ring.
+			if header.Difficulty.Cmp(snap.maxSealerRingDifficulty()) <= 0 {
+				// Difficulties from the sealer ring range are not allowed in the voter ring
+				return errWrongDifficultyVoterRing
+			} else if header.Difficulty.Cmp(snap.maxVoterRingDifficulty()) <= 0 {
+				// We want to stay in the voter ring
+				// Check the signer against voters (only voters can sign blocks in the voter ring)
+				if !okVoter {
+					return errUnauthorizedVoter
+				}
+				// Calculate the next signable block number and difficulty for the signer
+				nextNumber = snap.nextVoterRingSignableBlockNumber(signed.LastSignedBlock)
+				nextDiff = snap.calcVoterRingDifficulty(signer)
+			} else if header.Difficulty.Cmp(snap.maxRingBreakerDifficulty()) <= 0 {
+				// We want to return to the sealer ring
+				// Check the signer against voters (only non-voters can disband the voter ring)
+				if okVoter {
+					return errUnauthorizedVoter
+				}
+				if chain.Config().IsPrivateHardFork2(header.Number) {
+					// For post-PrivateHardFork2 blocks, the switch is allowed if:
+					// - voting has not started, or
+					// - a sufficiently long stall in block creation occurred
+					if snap.Voting &&
+						(currConfig.Period == 0 || header.Time < parent.Time+(currConfig.MinStallPeriod*currConfig.Period)) {
+						return errWrongDifficultyVoterRing
+					}
+				} else {
+					// For pre-PrivateHardFork2 blocks, the switch is allowed if:
+					// - always
+				}
+				// Calculate the next signable block number and difficulty for the signer
+				nextNumber = snap.nextSealerRingSignableBlockNumber(signed.LastSignedBlock)
+				nextDiff = snap.calcRingBreakerDifficulty(signer)
+			} else {
+				// Difficulties above maxRingBreakerDifficulty are not allowed
+				return errWrongDifficultyVoterRing
+			}
+		}
+		if signed.LastSignedBlock > 0 {
+			// Check against recent signers
+			if nextNumber > number {
 				return errRecentlySigned
 			}
 		}
-	}
-	// Ensure that the difficulty corresponds to the turn-ness of the signer
-	if !c.fakeDiff {
-		inturn := snap.inturn(header.Number.Uint64(), signer)
-		if inturn && header.Difficulty.Cmp(diffInTurn) != 0 {
-			return errWrongDifficulty
+		// Ensure that the difficulty corresponds to the turn-ness of the signer
+		if !c.fakeDiff {
+			if header.Difficulty.Cmp(nextDiff) != 0 {
+				return errWrongDifficulty
+			}
 		}
-		if !inturn && header.Difficulty.Cmp(diffNoTurn) != 0 {
-			return errWrongDifficulty
+	}
+	// If any votes are cast, verify the votes
+	if headerHasVotes {
+		// Verify the votes list
+		extraBytes := len(header.Extra) - params.CliqueExtraVanity - params.CliqueExtraSeal
+		voteCount := extraBytes / (common.AddressLength + 1)
+		votesCast := make(map[common.Address]struct{}, voteCount)
+		for voteIdx := 0; voteIdx < voteCount; voteIdx++ {
+			index := params.CliqueExtraVanity + voteIdx*(common.AddressLength+1)
+			var address common.Address
+			copy(address[:], header.Extra[index:])
+
+			// Only one vote for any given address allowed
+			if _, ok := votesCast[address]; ok {
+				return errDuplicateVote
+			}
+			votesCast[address] = struct{}{}
+			// Check whether the vote is valid
+			index += common.AddressLength
+			if header.Extra[index] != params.CliqueExtraVoterVote &&
+				header.Extra[index] != params.CliqueExtraSignerVote &&
+				header.Extra[index] != params.CliqueExtraDropVote {
+				return errInvalidVote
+			}
+			// If voting on dropping self, no other votes are allowed
+			if address == signer &&
+				header.Extra[index] == params.CliqueExtraDropVote &&
+				voteCount > 1 {
+				return errForbiddenVotes
+			}
 		}
 	}
 	return nil
@@ -500,55 +994,130 @@ func (c *Clique) verifySeal(snap *Snapshot, header *types.Header, parents []*typ
 // Prepare implements consensus.Engine, preparing all the consensus fields of the
 // header for running the transactions on top.
 func (c *Clique) Prepare(chain consensus.ChainHeaderReader, header *types.Header) error {
-	// If the block isn't a checkpoint, cast a random vote (good enough for now)
 	header.Coinbase = common.Address{}
 	header.Nonce = types.BlockNonce{}
 
 	number := header.Number.Uint64()
-	// Assemble the voting snapshot to check which votes make sense
+	// Assemble the snapshot needed to access the current config
 	snap, err := c.snapshot(chain, number-1, header.ParentHash, nil)
 	if err != nil {
 		return err
 	}
-	c.lock.RLock()
-	if number%c.config.Epoch != 0 {
-		// Gather all the proposals that make sense voting on
-		addresses := make([]common.Address, 0, len(c.proposals))
-		for address, authorize := range c.proposals {
-			if snap.validVote(address, authorize) {
-				addresses = append(addresses, address)
-			}
-		}
-		// If there's pending proposals, cast a vote on them
-		if len(addresses) > 0 {
-			header.Coinbase = addresses[rand.Intn(len(addresses))]
-			if c.proposals[header.Coinbase] {
-				copy(header.Nonce[:], nonceAuthVote)
-			} else {
-				copy(header.Nonce[:], nonceDropVote)
-			}
-		}
-	}
+	currConfig := snap.CurrentConfig()
 
-	// Copy signer protected by mutex to avoid race condition
+	// Check if we are an authorized voter, for future use...
+	c.lock.RLock()
 	signer := c.signer
 	c.lock.RUnlock()
-
-	// Set the correct difficulty
-	header.Difficulty = calcDifficulty(snap, signer)
+	_, okVoter := snap.Voters[signer]
 
 	// Ensure the extra data has all its components
-	if len(header.Extra) < extraVanity {
-		header.Extra = append(header.Extra, bytes.Repeat([]byte{0x00}, extraVanity-len(header.Extra))...)
+	if len(header.Extra) < params.CliqueExtraVanity {
+		header.Extra = append(header.Extra, bytes.Repeat([]byte{0x00}, params.CliqueExtraVanity-len(header.Extra))...)
 	}
-	header.Extra = header.Extra[:extraVanity]
+	header.Extra = header.Extra[:params.CliqueExtraVanity]
 
-	if number%c.config.Epoch == 0 {
-		for _, signer := range snap.signers() {
-			header.Extra = append(header.Extra, signer[:]...)
+	// If the block is a pre-PrivateHardFork3 checkpoint block, include permissions list.
+	if number%currConfig.Epoch == 0 {
+		if !chain.Config().IsPrivateHardFork3(header.Number) {
+			authorizedSigners := snap.signers()
+			for i := 0; i < len(authorizedSigners); i++ {
+				header.Extra = append(header.Extra, authorizedSigners[i][:]...)
+				if _, ok := snap.Voters[authorizedSigners[i]]; ok {
+					header.Extra = append(header.Extra, params.CliqueExtraVoterMarker)
+				} else {
+					header.Extra = append(header.Extra, params.CliqueExtraSignerMarker)
+				}
+			}
 		}
+	} else
+	// For non-checkpoint blocks, if the signer is a voter and voter mode is enabled, cast all valid votes.
+	if okVoter && c.options.VoterMode {
+		// Write lock needed for proposal purging
+		c.lock.Lock() //c.lock.RLock()
+
+		// Gather all the proposals that make sense voting on
+		// On that occasion, also purge already passed and old proposals
+		addresses, dropSelf := make([]common.Address, 0, len(c.proposals)), false
+		purgeThreshold, purged := snap.calcProposalPurgeThreshold(), 0
+		for address, proposal := range c.proposals {
+			// Purge proposals that are older than the proposal purge threshold (we can not purge proposals
+			// immediately after they are passed because they can become valid again due to reorgs).
+			//
+			// Note, post-PrivateHardFork3 the dropped signers list will be cleared on every epoch transition.
+			// This optimization creates an edge case where a signer dropped due to inactivity will be re-joined
+			// by the voters because the proposal to add him becomes valid again (the signer becomes not joined)
+			// and the signer is not on the dropped signers list (if the list has been cleared). This only happens
+			// if the proposal has not yet been purged due to an old age. By setting the proposal purge threshold
+			// to the effective number of blocks it will takes for an authorized signers to be dropped due to inactivity
+			// (capped at the the ligh immutability threshold) we make sure that a proposal to add any given signer
+			// will be purged before that signer is dropped by the network.
+			if number > proposal.Block && number-proposal.Block > purgeThreshold {
+				delete(c.proposals, address)
+				purged++
+			} else
+			// Proposal should be valid, and created after the signer was dropped due to inactivity,
+			// in order not to automatically vote on re-adding those dropped signers
+			if snap.validVote(address, proposal.Proposal) && snap.Dropped[address] < proposal.Block {
+				if address == signer && proposal.Proposal == proposalDropVote {
+					dropSelf = true
+				}
+				// Do not cast the same vote multiple times. This has several advantages:
+				//  - reduces the header size,
+				//  - leaves space for votes on on-yet-voted-on proposals,
+				//  - lets the network break the voter ring in case of a proposal witout majority
+				if !snap.alreadyVoted(signer, address, proposal.Proposal) {
+					addresses = append(addresses, address)
+				}
+			}
+		}
+		// If there are any purged proposals, save to disk
+		if purged > 0 {
+			log.Trace("Purged old clique proposals", "total", len(c.proposals), "purged", purged)
+			// Asynchronously save proposals to disk (non-blocking send)
+			select {
+			case c.proposalsCh <- struct{}{}:
+			default:
+			}
+		}
+		// If there's pending and not-yet-voted-on proposals, cast votes on them
+		// Note that the protocol forbids casting other votes when voting on dropping self.
+		if proposalCount := len(addresses); !dropSelf && proposalCount > 0 {
+			// For pre-PrivateHardFork2 blocks, and post-PrivateHardFork2 blocks when the number of pending
+			// proposals does not exceed the maximum vote allowance, cast votes on all pending proposals
+			if chain.Config().IsPrivateHardFork2(header.Number) && proposalCount > params.CliqueMaxVoteCount {
+				// For post-PrivateHardFork2 blocks, when the number of pending and not-yet-voted-on proposals exceeds
+				// the maximum vote allowance, cast the maximum allowed number of votes on proposals selected from all
+				// pending and not-yet-voted-on proposals.
+				// Iterating the proposals map using the range statement above causes the addresses slice to be
+				// in a pseudo-random order. Sort it to speed up voting.
+				sort.Sort(addressesAscending(addresses))
+				proposalCount = params.CliqueMaxVoteCount
+			}
+			for i := 0; i < proposalCount; i++ {
+				header.Extra = append(header.Extra, addresses[i][:]...)
+				switch c.proposals[addresses[i]].Proposal {
+				case proposalVoterVote:
+					header.Extra = append(header.Extra, params.CliqueExtraVoterVote)
+				case proposalSignerVote:
+					header.Extra = append(header.Extra, params.CliqueExtraSignerVote)
+				case proposalDropVote:
+					header.Extra = append(header.Extra, params.CliqueExtraDropVote)
+				}
+			}
+		} else if proposalCount > 0 {
+			header.Extra = append(header.Extra, signer[:]...)
+			header.Extra = append(header.Extra, params.CliqueExtraDropVote)
+		}
+
+		// Write lock needed for proposal purging
+		c.lock.Unlock() //c.lock.RUnlock()
+	} else
+	// For non-checkpoint blocks, if the signer is a voter and voter mode is disabled, signal error.
+	if okVoter && !c.options.VoterMode {
+		log.Error("Voter with disabled voter mode!")
 	}
-	header.Extra = append(header.Extra, make([]byte, extraSeal)...)
+	header.Extra = append(header.Extra, make([]byte, params.CliqueExtraSeal)...)
 
 	// Mix digest is reserved for now, set to empty
 	header.MixDigest = common.Hash{}
@@ -558,33 +1127,150 @@ func (c *Clique) Prepare(chain consensus.ChainHeaderReader, header *types.Header
 	if parent == nil {
 		return consensus.ErrUnknownAncestor
 	}
-	header.Time = parent.Time + c.config.Period
+	header.Time = parent.Time + currConfig.Period
 	if header.Time < uint64(time.Now().Unix()) {
 		header.Time = uint64(time.Now().Unix())
+	}
+
+	// Check in which ring we are currently signing blocks in
+	if !snap.VoterRing {
+		// We are currently signing blocks in the sealer ring.
+		if okVoter {
+			// If we are a voter, switch to the voter ring if:
+			// - we are post-PrivateHardFork2 and want to cast votes, or
+			// - a sufficiently long stall in block creation occurred
+			// Continue in the sealer ring otherwise.
+			headerHasVotes := number%currConfig.Epoch != 0 && len(header.Extra)-params.CliqueExtraVanity-params.CliqueExtraSeal > 0
+			if (chain.Config().IsPrivateHardFork2(header.Number) && headerHasVotes) ||
+				(currConfig.Period > 0 && header.Time >= parent.Time+(currConfig.MinStallPeriod*currConfig.Period)) {
+				// Set the correct difficulty for the voter ring
+				header.Difficulty = snap.calcVoterRingDifficulty(signer)
+			} else {
+				// Set the correct difficulty for the sealer ring
+				header.Difficulty = snap.calcSealerRingDifficulty(signer)
+			}
+		} else {
+			// If we are not a voter, preemptively prevent switching to the voter ring if:
+			// - a sufficiently long stall in block creation occurred
+			// Continue in the sealer ring otherwise.
+			if currConfig.Period > 0 && header.Time >= parent.Time+(currConfig.MinStallPeriod*currConfig.Period) {
+				// Set the correct difficulty for preventing switching to the voter ring
+				header.Difficulty = snap.calcRingBreakerDifficulty(signer)
+			} else {
+				// Set the correct difficulty for the sealer ring
+				header.Difficulty = snap.calcSealerRingDifficulty(signer)
+			}
+		}
+	} else {
+		// We are currently signing blocks in the voter ring.
+		if okVoter {
+			// If we are a voter, continue in the voter ring.
+			// Set the correct difficulty for the voter ring
+			header.Difficulty = snap.calcVoterRingDifficulty(signer)
+		} else {
+			// If we are not a voter, ...
+			if chain.Config().IsPrivateHardFork2(header.Number) {
+				// For post-PrivateHardFork2 blocks, try returning to the sealer ring by disbanding the voter ring if:
+				// - voting has not started, or
+				// - a sufficiently long stall in block creation occurred
+				// Withold sealing the block otherwise.
+				if !snap.Voting ||
+					(currConfig.Period > 0 && header.Time >= parent.Time+(currConfig.MinStallPeriod*currConfig.Period)) {
+					// Set the correct difficulty for disbanding the voter ring
+					header.Difficulty = snap.calcRingBreakerDifficulty(signer)
+				} else {
+					// Set the invalid difficulty to withold sealing the block
+					header.Difficulty = diffInvalid
+				}
+			} else {
+				// For pre-PrivateHardFork2 blocks, try returning to the sealer ring by disbanding the voter ring if:
+				// - always
+				// Set the correct difficulty for disbanding the voter ring
+				header.Difficulty = snap.calcRingBreakerDifficulty(signer)
+			}
+		}
 	}
 	return nil
 }
 
-// Finalize implements consensus.Engine. There is no post-transaction
-// consensus rules in clique, do nothing here.
-func (c *Clique) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal) {
-	// No block rewards in PoA, so the state remains as is
+// Finalize implements consensus.Engine, accumulating the block rewards.
+// MODIFIED by Jakub Pajek (clique static block rewards)
+// MODIFIED by Jakub Pajek (clique config: variable period)
+// func (c *Clique) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal) {
+func (c *Clique) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal, dummy bool) error {
+	if !c.fakeRewards {
+		// Resolve the authorization key
+		signer, err := ecrecover(header, c.signatures)
+		if err != nil {
+			return err
+		}
+		// Accumulate any block rewards (excluding uncle rewards).
+		if signer != (common.Address{}) {
+			if err := c.accumulateRewards(chain, state, header, uncles, signer); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
-// FinalizeAndAssemble implements consensus.Engine, ensuring no uncles are set,
-// nor block rewards given, and returns the final block.
-func (c *Clique) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, receipts []*types.Receipt, withdrawals []*types.Withdrawal) (*types.Block, error) {
+// FinalizeAndAssemble implements consensus.Engine, accumulating the block rewards,
+// setting the final state and assembling the block.
+// MODIFIED by Jakub Pajek (clique static block rewards)
+// func (c *Clique) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, receipts []*types.Receipt, withdrawals []*types.Withdrawal) (*types.Block, error) {
+func (c *Clique) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, receipts []*types.Receipt, withdrawals []*types.Withdrawal, dummy bool) (*types.Block, error) {
 	if len(withdrawals) > 0 {
 		return nil, errors.New("clique does not support withdrawals")
 	}
+
 	// Finalize block
-	c.Finalize(chain, header, state, txs, uncles, nil)
+	//c.Finalize(chain, header, state, txs, uncles, nil)
+	if !c.fakeRewards {
+		c.lock.RLock()
+		signer := c.signer
+		c.lock.RUnlock()
+		if signer == (common.Address{}) {
+			return nil, errors.New("signer not set")
+		}
+		// Accumulate any block rewards (excluding uncle rewards)
+		if signer != (common.Address{}) {
+			if err := c.accumulateRewards(chain, state, header, uncles, signer); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	// Assign the final state root to header.
 	header.Root = state.IntermediateRoot(chain.Config().IsEIP158(header.Number))
 
 	// Assemble and return the final block for sealing.
 	return types.NewBlock(header, txs, nil, receipts, trie.NewStackTrie(nil)), nil
+}
+
+// AccumulateRewards credits the signer of the given block with the mining
+// reward. The total reward consists of the static block reward only.
+func (c *Clique) accumulateRewards(chain consensus.ChainHeaderReader, state *state.StateDB, header *types.Header, uncles []*types.Header, signer common.Address) error {
+	number := header.Number.Uint64()
+
+	// Assemble the snapshot needed to access the current config
+	var currConfig *params.CliqueConfigEntry
+	snap, err := c.snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		// MEMO by Jakub Pajek (clique config: variable period)
+		// Are we running tests using a chain header reader stub?
+		if !chain.IsStub() {
+			return err
+		}
+		currConfig = &c.config[0]
+	} else {
+		currConfig = snap.CurrentConfig()
+	}
+
+	// Accumulate the rewards for the miner
+	if currConfig.BlockReward.Cmp(big.NewInt(0)) > 0 {
+		state.AddBalance(signer, currConfig.BlockReward)
+	}
+	return nil
 }
 
 // Authorize injects a private key into the consensus engine to mint new blocks
@@ -607,8 +1293,28 @@ func (c *Clique) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 	if number == 0 {
 		return errUnknownBlock
 	}
+	// For post-PrivateHardFork2 blocks, withold sealing blocks if the difficulty is set to an invalid value.
+	// This happens when a non-voter can't try to switch the network back to the sealer ring because:
+	// - voting has started, and
+	// - not a sufficiently long stall in block creation occurred
+	if chain.Config().IsPrivateHardFork2(header.Number) && header.Difficulty.Cmp(diffInvalid) == 0 {
+		return errors.New("sealing paused while waiting for voting to finish")
+	}
+	// Assemble the snapshot needed to access the current config
+	snap, err := c.snapshot(chain, number-1, header.ParentHash, nil)
+	if err != nil {
+		return err
+	}
+	currConfig := snap.CurrentConfig()
+	// MODIFIED by Jakub Pajek (clique empty blocks)
 	// For 0-period chains, refuse to seal empty blocks (no reward but would spin sealing)
-	if c.config.Period == 0 && len(block.Transactions()) == 0 {
+	if currConfig.Period == 0 && len(block.Transactions()) == 0 {
+		// MODIFIED by Jakub Pajek (clique empty blocks, clique voter ring)
+		// For any-period chains, refuse to seal empty blocks, unless disbanding the voter ring
+		//if len(block.Transactions()) == 0 && !(snap.VoterRing && header.Difficulty.Cmp(snap.maxVoterRingDifficulty()) > 0) {
+		// MODIFIED by Jakub Pajek (clique empty blocks, clique voter ring)
+		// For any-period chains, refuse to seal empty blocks (no reward but would spin sealing)
+		//if len(block.Transactions()) == 0 {
 		return errors.New("sealing paused while waiting for transactions")
 	}
 	// Don't hold the signer fields for the entire sealing procedure
@@ -617,37 +1323,192 @@ func (c *Clique) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 	c.lock.RUnlock()
 
 	// Bail out if we're unauthorized to sign a block
-	snap, err := c.snapshot(chain, number-1, header.ParentHash, nil)
-	if err != nil {
-		return err
-	}
-	if _, authorized := snap.Signers[signer]; !authorized {
+	var (
+		nextNumber           uint64
+		delayOffset          time.Duration
+		delayFactor          *big.Int
+		sealersCount         int
+		sealersPerWiggleSlot int
+	)
+	if signed, ok := snap.Signers[signer]; !ok {
 		return errUnauthorizedSigner
-	}
-	// If we're amongst the recent signers, wait for the next block
-	for seen, recent := range snap.Recents {
-		if recent == signer {
-			// Signer is among recents, only wait if the current block doesn't shift it out
-			if limit := uint64(len(snap.Signers)/2 + 1); number < limit || seen > number-limit {
+	} else {
+		// Check in which ring we are currently signing blocks in
+		if !snap.VoterRing {
+			// We are currently signing blocks in the sealer ring.
+			// Check the diffuculty to determine if we want to stay
+			// in the sealer ring or switch to the voter ring.
+			if inturnDiff := snap.maxSealerRingDifficulty(); header.Difficulty.Cmp(inturnDiff) <= 0 {
+				// We want to stay in the sealer ring
+				nextNumber = snap.nextSealerRingSignableBlockNumber(signed.LastSignedBlock)
+				delayFactor = new(big.Int).Sub(inturnDiff, header.Difficulty)
+				sealersCount = len(snap.Signers)
+				// In general, only half of sealers in the sealer ring are allowed to sign, the other half
+				// is among the recent signers. However, this ratio might shift due to sealers joining
+				// or leaving the network, or after returning from the voter ring.
+				sealersPerWiggleSlot = 2
+			} else if inturnDiff := snap.maxVoterRingDifficulty(); header.Difficulty.Cmp(inturnDiff) <= 0 {
+				// We want to switch to the voter ring
+				nextNumber = snap.nextVoterRingSignableBlockNumber(signed.LastSignedBlock)
+				// Note, a sufficiently long stall in block creation occurred, no need to delay any further.
+				/*
+					// Since, unlike mobile signers, voters are most likely to always be online,
+					// they will sign in-turn most of the time while trying to switch to the voter ring.
+					if headerHasVotes := number%currConfig.Epoch != 0 && len(header.Extra)-params.CliqueExtraVanity-params.CliqueExtraSeal > 0; !headerHasVotes {
+						// Add a constant delay offset equal to 10% of the current block period in order to delay all non-voting
+						// voters trying to switch to the voter ring because of a network stall. This will result in their blocks
+						// being broadcast with a delay and will allow some of the in-turnish online signers to broadcast
+						// their blocks faster, which in consequence will allow to prevent switching to the voter ring.
+						// (Period is always greater than zero here, because 0-period chains switch to the voter ring only when voting)
+						delayOffset = time.Duration(currConfig.Period) * time.Second * time.Duration(10) / time.Duration(100)
+						// Decrease the constant delay offset by the additional delay already passed since the last block
+						parent := chain.GetHeader(header.ParentHash, number-1)
+						if parent == nil {
+							return consensus.ErrUnknownAncestor
+						}
+						passedDelay := time.Duration(header.Time-(parent.Time+(currConfig.MinStallPeriod*currConfig.Period))) * time.Second
+						delayOffset -= passedDelay
+						if delayOffset < 0 {
+							delayOffset = 0
+						}
+					}
+				*/
+				delayFactor = new(big.Int).Sub(inturnDiff, header.Difficulty)
+				sealersCount = len(snap.Voters)
+				// In general, only half of voters in the voter ring are allowed to sign, the other half
+				// is among the recent signers. However, this ratio might shift due to voters joining
+				// or leaving the network.
+				sealersPerWiggleSlot = 2
+			} else if inturnDiff := snap.maxRingBreakerDifficulty(); header.Difficulty.Cmp(inturnDiff) <= 0 {
+				// We want to preemptively prevent switching to the voter ring
+				nextNumber = snap.nextSealerRingSignableBlockNumber(signed.LastSignedBlock)
+				delayFactor = new(big.Int).Sub(inturnDiff, header.Difficulty)
+				sealersCount = len(snap.Signers)
+				// In general, only half of sealers in the sealer ring are allowed to sign, the other half
+				// is among the recent signers. However, this ratio might shift due to sealers joining
+				// or leaving the network, or after returning from the voter ring. Increasing the below
+				// parameter by a maximum factor of 10 will decrease the delay factor cap (see below)
+				// accordingly and cause a more aggressive (shorter wiggle delays) block broadcasting
+				// (at maximum 10 sealers per wiggle slot of wiggleTime miliseconds).
+				sealersPerWiggleSlot = sealersCount / 2
+				if sealersPerWiggleSlot > 10 {
+					sealersPerWiggleSlot = 10
+				}
+				sealersPerWiggleSlot *= 2
+			} else {
+				// Difficulties above maxRingBreakerDifficulty are not allowed
+				return errWrongDifficultySealerRing
+			}
+		} else {
+			// We are currently signing blocks in the voter ring.
+			// Check the difficulty to determine if we want to stay
+			// in the voter ring or return to the sealer ring.
+			if header.Difficulty.Cmp(snap.maxSealerRingDifficulty()) <= 0 {
+				// Difficulties from the sealer ring range are not allowed in the voter ring
+				return errWrongDifficultyVoterRing
+			} else if inturnDiff := snap.maxVoterRingDifficulty(); header.Difficulty.Cmp(inturnDiff) <= 0 {
+				// We want to stay in the voter ring
+				nextNumber = snap.nextVoterRingSignableBlockNumber(signed.LastSignedBlock)
+				// Since, unlike mobile signers, voters are most likely to always be online,
+				// they will sign in-turn most of the time while in the voter ring.
+				if headerHasVotes := number%currConfig.Epoch != 0 && len(header.Extra)-params.CliqueExtraVanity-params.CliqueExtraSeal > 0; !headerHasVotes && !snap.Voting {
+					// Add a constant delay offset equal to 10% of the current block period in order to delay all non-voting
+					// voters in the voter ring, thus broadcast their blocks with a delay. This will allow some of the in-turnish
+					// online signers to broadcast their blocks faster, which in consequence will allow to disband the voter ring.
+					// (Period is always greater than zero here, because 0-period chains switch to the voter ring only when voting)
+					//
+					// Note, using only !headerHasVotes in the condition above will introduce out-of-turn delay for
+					// all non-voting blocks, including the block which signals to the network that voting has ended
+					// and the voter ring can be disbanded.
+					// By changing the condition to !headerHasVotes && !snap.Voting, the fist non-voting block will
+					// also be broadcasted in-turn, allowing online signers to smoothly disband the voter ring without
+					// any out-of-turn delays in block times.
+					delayOffset = time.Duration(currConfig.Period) * time.Second * time.Duration(10) / time.Duration(100)
+					// Decrease the constant delay offset by the additional delay already passed since the last block
+					parent := chain.GetHeader(header.ParentHash, number-1)
+					if parent == nil {
+						return consensus.ErrUnknownAncestor
+					}
+					passedDelay := time.Duration(header.Time-(parent.Time+currConfig.Period)) * time.Second
+					delayOffset -= passedDelay
+					if delayOffset < 0 {
+						delayOffset = 0
+					}
+				}
+				delayFactor = new(big.Int).Sub(inturnDiff, header.Difficulty)
+				sealersCount = len(snap.Voters)
+				// In general, only half of voters in the voter ring are allowed to sign, the other half
+				// is among the recent signers. However, this ratio might shift due to voters joining
+				// or leaving the network.
+				sealersPerWiggleSlot = 2
+			} else if inturnDiff := snap.maxRingBreakerDifficulty(); header.Difficulty.Cmp(inturnDiff) <= 0 {
+				// We want to return to the sealer ring
+				nextNumber = snap.nextSealerRingSignableBlockNumber(signed.LastSignedBlock)
+				delayFactor = new(big.Int).Sub(inturnDiff, header.Difficulty)
+				sealersCount = len(snap.Signers)
+				// In general, only half of sealers in the sealer ring are allowed to sign, the other half
+				// is among the recent signers. However, this ratio might shift due to sealers joining
+				// or leaving the network, or after returning from the voter ring. Increasing the below
+				// parameter by a maximum factor of 10 will decrease the delay factor cap (see below)
+				// accordingly and cause a more aggressive (shorter wiggle delays) block broadcasting
+				// (at maximum 10 sealers per wiggle slot of wiggleTime miliseconds).
+				sealersPerWiggleSlot = sealersCount / 2
+				if sealersPerWiggleSlot > 10 {
+					sealersPerWiggleSlot = 10
+				}
+				sealersPerWiggleSlot *= 2
+			} else {
+				// Difficulties above maxRingBreakerDifficulty are not allowed
+				return errWrongDifficultyVoterRing
+			}
+		}
+		if signed.LastSignedBlock > 0 {
+			// Check against recent signers
+			if nextNumber > number {
+				// If we're amongst the recent signers, wait for the next block
 				return errors.New("signed recently, must wait for others")
 			}
 		}
 	}
 	// Sweet, the protocol permits us to sign the block, wait for our time
 	delay := time.Unix(int64(header.Time), 0).Sub(time.Now()) // nolint: gosimple
-	if header.Difficulty.Cmp(diffNoTurn) == 0 {
-		// It's not our turn explicitly to sign, delay it a bit
-		wiggle := time.Duration(len(snap.Signers)/2+1) * wiggleTime
-		delay += time.Duration(rand.Int63n(int64(wiggle)))
-
-		log.Trace("Out-of-turn signing requested", "wiggle", common.PrettyDuration(wiggle))
+	// For out-of-turn signers calculate additional skew and randomized wiggle delays.
+	// Delay factor used for wiggle delay calculation is in the <0, sealersCount - 1> range,
+	// where 0 is the next in-turn signer broadcasting without a skew nor wiggle delays.
+	// Since, in general, only half of sealers in the current ring are allowed to sign,
+	// we do not want the delay factor to exceed sealersCount/2 (sealersPerWiggleSlot = 2).
+	// In some special cases (when preemptively preventing switching to the voter ring,
+	// or disbanding the voter ring after finished voting) we want to use a more aggressive
+	// block broadcast strategy (shorter delays) by setting sealersPerWiggleSlot to values
+	// higher than 2. This approach has to be used with caution though, in order not to
+	// flood the network with block broadcasts on every block period.
+	var delaySkew, delayWiggle time.Duration
+	if delayFactor.Cmp(big.NewInt(0)) > 0 {
+		// Wrap the delay factor of out-of-turn signers (in the <1, sealersCount - 1> range)
+		// onto the <1, sealersCount/sealersPerWiggleSlot> range
+		delayFactorCap := big.NewInt(int64(sealersCount / sealersPerWiggleSlot))
+		if delayFactorCap.Cmp(big.NewInt(0)) > 0 {
+			if delayFactor.Cmp(delayFactorCap) > 0 {
+				delayFactor.Mod(delayFactor, delayFactorCap)
+				delayFactor.Add(delayFactor, big.NewInt(1))
+			}
+			// Calculate additional skew delay
+			delaySkew = time.Duration(delayFactor.Int64()) * wiggleTime / time.Duration(delayFactorCap.Int64())
+		}
+		// Calculate additional wiggle delay
+		wiggleLimit := time.Duration(delayFactor.Int64()) * wiggleTime
+		delayWiggle = time.Duration(rand.Int63n(int64(wiggleLimit)))
 	}
+	//  Add up all the additional delays (if any)
+	delay += delayOffset + delaySkew + delayWiggle
+	log.Trace("Signing requested", "delayFactor", delayFactor, "delayOffset", common.PrettyDuration(delayOffset),
+		"delaySkew", common.PrettyDuration(delaySkew), "delayWiggle", common.PrettyDuration(delayWiggle))
 	// Sign all the things!
 	sighash, err := signFn(accounts.Account{Address: signer}, accounts.MimetypeClique, CliqueRLP(header))
 	if err != nil {
 		return err
 	}
-	copy(header.Extra[len(header.Extra)-extraSeal:], sighash)
+	copy(header.Extra[len(header.Extra)-params.CliqueExtraSeal:], sighash)
 	// Wait until sealing is terminated or delay timeout.
 	log.Trace("Waiting for slot to sign and propagate", "delay", common.PrettyDuration(delay))
 	go func() {
@@ -668,25 +1529,86 @@ func (c *Clique) Seal(chain consensus.ChainHeaderReader, block *types.Block, res
 }
 
 // CalcDifficulty is the difficulty adjustment algorithm. It returns the difficulty
-// that a new block should have:
-// * DIFF_NOTURN(2) if BLOCK_NUMBER % SIGNER_COUNT != SIGNER_INDEX
-// * DIFF_INTURN(1) if BLOCK_NUMBER % SIGNER_COUNT == SIGNER_INDEX
+// that a new block should have.
 func (c *Clique) CalcDifficulty(chain consensus.ChainHeaderReader, time uint64, parent *types.Header) *big.Int {
+	number := big.NewInt(0).Add(parent.Number, big.NewInt(1))
+
+	// Assemble the snapshot needed to access the current config
 	snap, err := c.snapshot(chain, parent.Number.Uint64(), parent.Hash(), nil)
 	if err != nil {
+		// MEMO by Jakub Pajek (clique config: variable period)
+		// Are we running tests using a chain header reader stub?
+		if !chain.IsStub() {
+			log.Error("Failed to assemble the snapshot for difficulty calculation", "err", err)
+		}
 		return nil
 	}
+	currConfig := snap.CurrentConfig()
+
+	// Check if we are an authorized voter, for future use...
 	c.lock.RLock()
 	signer := c.signer
 	c.lock.RUnlock()
-	return calcDifficulty(snap, signer)
-}
+	_, okVoter := snap.Voters[signer]
 
-func calcDifficulty(snap *Snapshot, signer common.Address) *big.Int {
-	if snap.inturn(snap.Number+1, signer) {
-		return new(big.Int).Set(diffInTurn)
+	// Check in which ring we are currently signing blocks in
+	if !snap.VoterRing {
+		// We are currently signing blocks in the sealer ring.
+		if okVoter {
+			// If we are a voter, switch to the voter ring if:
+			// - we are post-PrivateHardFork2 and want to cast votes, or
+			// - a sufficiently long stall in block creation occurred
+			// Continue in the sealer ring otherwise.
+			headerHasVotes := false
+			if (chain.Config().IsPrivateHardFork2(number) && headerHasVotes) ||
+				(currConfig.Period > 0 && time >= parent.Time+(currConfig.MinStallPeriod*currConfig.Period)) {
+				// Set the correct difficulty for the voter ring
+				return snap.calcVoterRingDifficulty(signer)
+			} else {
+				// Set the correct difficulty for the sealer ring
+				return snap.calcSealerRingDifficulty(signer)
+			}
+		} else {
+			// If we are not a voter, preemptively prevent switching to the voter ring if:
+			// - a sufficiently long stall in block creation occurred
+			// Continue in the sealer ring otherwise.
+			if currConfig.Period > 0 && time >= parent.Time+(currConfig.MinStallPeriod*currConfig.Period) {
+				// Set the correct difficulty for preventing switching to the voter ring
+				return snap.calcRingBreakerDifficulty(signer)
+			} else {
+				// Set the correct difficulty for the sealer ring
+				return snap.calcSealerRingDifficulty(signer)
+			}
+		}
+	} else {
+		// We are currently signing blocks in the voter ring.
+		if okVoter {
+			// If we are a voter, continue in the voter ring.
+			// Set the correct difficulty for the voter ring
+			return snap.calcVoterRingDifficulty(signer)
+		} else {
+			// If we are not a voter, ...
+			if chain.Config().IsPrivateHardFork2(number) {
+				// For post-PrivateHardFork2 blocks, try returning to the sealer ring by disbanding the voter ring if:
+				// - voting has not started, or
+				// - a sufficiently long stall in block creation occurred
+				// Withold sealing the block otherwise.
+				if !snap.Voting ||
+					(currConfig.Period > 0 && time >= parent.Time+(currConfig.MinStallPeriod*currConfig.Period)) {
+					// Set the correct difficulty for disbanding the voter ring
+					return snap.calcRingBreakerDifficulty(signer)
+				} else {
+					// Set the invalid difficulty to withold sealing the block
+					return diffInvalid
+				}
+			} else {
+				// For pre-PrivateHardFork2 blocks, try returning to the sealer ring by disbanding the voter ring if:
+				// - always
+				// Set the correct difficulty for disbanding the voter ring
+				return snap.calcRingBreakerDifficulty(signer)
+			}
+		}
 	}
-	return new(big.Int).Set(diffNoTurn)
 }
 
 // SealHash returns the hash of a block prior to it being sealed.
@@ -694,18 +1616,33 @@ func (c *Clique) SealHash(header *types.Header) common.Hash {
 	return SealHash(header)
 }
 
-// Close implements consensus.Engine. It's a noop for clique as there are no background threads.
+// Close implements consensus.Engine, stopping the background worker and waiting
+// for it to terminate before returning.
 func (c *Clique) Close() error {
+	if c.options.VoterMode {
+		c.closer.Do(func() {
+			// Signal termination and wait for all goroutines to tear down
+			close(c.exitCh)
+			c.pend.Wait()
+		})
+	}
 	return nil
 }
 
 // APIs implements consensus.Engine, returning the user facing RPC API to allow
-// controlling the signer voting.
+// controlling the signer and the voter.
 func (c *Clique) APIs(chain consensus.ChainHeaderReader) []rpc.API {
-	return []rpc.API{{
+	apis := []rpc.API{{
 		Namespace: "clique",
 		Service:   &API{chain: chain, clique: c},
 	}}
+	if c.options.VoterMode {
+		apis = append(apis, rpc.API{
+			Namespace: "clique",
+			Service:   &VoterAPI{chain: chain, clique: c},
+		})
+	}
+	return apis
 }
 
 // SealHash returns the hash of a block prior to it being sealed.
@@ -714,6 +1651,12 @@ func SealHash(header *types.Header) (hash common.Hash) {
 	encodeSigHeader(hasher, header)
 	hasher.(crypto.KeccakState).Read(hash[:])
 	return hash
+}
+
+// Snapshot implements consensus.PoA, returning the authorization snapshot
+// at a given point in time.
+func (c *Clique) Snapshot(chain consensus.ChainHeaderReader, number uint64, hash common.Hash, parents []*types.Header) (consensus.PoASnapshot, error) {
+	return c.snapshot(chain, number, hash, parents)
 }
 
 // CliqueRLP returns the rlp bytes which needs to be signed for the proof-of-authority
@@ -752,6 +1695,9 @@ func encodeSigHeader(w io.Writer, header *types.Header) {
 	}
 	if header.WithdrawalsHash != nil {
 		panic("unexpected withdrawal hash value in clique")
+	}
+	if header.ExcessDataGas != nil {
+		panic("unexpected excess data gas value in clique")
 	}
 	if err := rlp.Encode(w, enc); err != nil {
 		panic("can't encode: " + err.Error())

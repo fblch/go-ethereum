@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus/clique"
+	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
@@ -43,8 +45,10 @@ func (c Config) MarshalTOML() (interface{}, error) {
 		Preimages               bool
 		FilterLogCacheSize      int
 		Miner                   miner.Config
-		TxPool                  legacypool.Config
-		BlobPool                blobpool.Config
+		Ethash                  ethash.Config
+		// ADDED by Jakub Pajek (clique options config)
+		Clique					clique.Config
+		TxPool                  txpool.Config
 		GPO                     gasprice.Config
 		EnablePreimageRecording bool
 		DocRoot                 string `toml:"-"`
@@ -81,6 +85,9 @@ func (c Config) MarshalTOML() (interface{}, error) {
 	enc.Preimages = c.Preimages
 	enc.FilterLogCacheSize = c.FilterLogCacheSize
 	enc.Miner = c.Miner
+	enc.Ethash = c.Ethash
+	// ADDED by Jakub Pajek (clique options config)
+	enc.Clique = c.Clique
 	enc.TxPool = c.TxPool
 	enc.BlobPool = c.BlobPool
 	enc.GPO = c.GPO
@@ -123,8 +130,10 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 		Preimages               *bool
 		FilterLogCacheSize      *int
 		Miner                   *miner.Config
-		TxPool                  *legacypool.Config
-		BlobPool                *blobpool.Config
+		Ethash                  *ethash.Config
+		// ADDED by Jakub Pajek (clique options config)
+		Clique					*clique.Config
+		TxPool                  *txpool.Config
 		GPO                     *gasprice.Config
 		EnablePreimageRecording *bool
 		DocRoot                 *string `toml:"-"`
@@ -216,6 +225,14 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 	if dec.Miner != nil {
 		c.Miner = *dec.Miner
 	}
+	if dec.Ethash != nil {
+		c.Ethash = *dec.Ethash
+	}
+	// ADDED by Jakub Pajek BEG (clique options config)
+	if dec.Clique != nil {
+		c.Clique = *dec.Clique
+	}
+	// ADDED by Jakub Pajek END (clique options config)
 	if dec.TxPool != nil {
 		c.TxPool = *dec.TxPool
 	}

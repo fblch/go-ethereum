@@ -230,7 +230,11 @@ func makeBenchBlock() *Block {
 		GasLimit:   12345678,
 		GasUsed:    1476322,
 		Time:       9876543,
-		Extra:      []byte("coolest block on chain"),
+		// MODIFIED by Jakub Pajek BEG (zero size extra)
+		//Extra:      []byte("coolest block on chain"),
+		Extra: []byte{},
+		Nonce: EncodeNonce(666),
+		// MODIFIED by Jakub Pajek END (zero size extra)
 	}
 	for i := range txs {
 		amount := math.BigPow(2, int64(i))
@@ -251,7 +255,11 @@ func makeBenchBlock() *Block {
 			GasLimit:   12345678,
 			GasUsed:    1476322,
 			Time:       9876543,
-			Extra:      []byte("benchmark uncle"),
+			// MODIFIED by Jakub Pajek BEG (zero size extra)
+			//Extra:      []byte("benchmark uncle"),
+			Extra: []byte{},
+			Nonce: EncodeNonce(667),
+			// MODIFIED by Jakub Pajek END (zero size extra)
 		}
 	}
 	return NewBlock(header, txs, uncles, receipts, blocktest.NewHasher())
@@ -278,8 +286,10 @@ func TestRlpDecodeParentHash(t *testing.T) {
 		ParentHash: want,
 		Difficulty: mainnetTd,
 		Number:     new(big.Int).SetUint64(math.MaxUint64),
-		Extra:      make([]byte, 65+32),
-		BaseFee:    new(big.Int).SetUint64(math.MaxUint64),
+		// MODIFIED by Jakub Pajek (clique params)
+		//Extra:      make([]byte, 65+32),
+		Extra:   make([]byte, params.CliqueExtraVanity+params.CliqueExtraSeal),
+		BaseFee: new(big.Int).SetUint64(math.MaxUint64),
 	}); err != nil {
 		t.Fatal(err)
 	} else {
@@ -293,7 +303,8 @@ func TestRlpDecodeParentHash(t *testing.T) {
 		// which is the first to blow the fast-path.
 		h := &Header{
 			ParentHash: want,
-			Extra:      make([]byte, 65041),
+			// MEMO by Jakub Pajek (zero size extra)
+			Extra: make([]byte, 65041),
 		}
 		if rlpData, err := rlp.EncodeToBytes(h); err != nil {
 			t.Fatal(err)

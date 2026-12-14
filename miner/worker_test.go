@@ -79,9 +79,33 @@ func init() {
 	*ethashChainConfig = *params.TestChainConfig
 	cliqueChainConfig = new(params.ChainConfig)
 	*cliqueChainConfig = *params.TestChainConfig
-	cliqueChainConfig.Clique = &params.CliqueConfig{
-		Period: 10,
-		Epoch:  30000,
+	// ADDED by Jakub Pajek (chain config: refundable fees)
+	cliqueChainConfig.RefundableFees = true
+	// ADDED by Jakub Pajek BEG (hard fork: list)
+	cliqueChainConfig.PrivateHardFork1Block = big.NewInt(0)
+	cliqueChainConfig.PrivateHardFork2Block = big.NewInt(0)
+	cliqueChainConfig.PrivateHardFork3Block = big.NewInt(0)
+	// ADDED by Jakub Pajek END (hard fork: list)
+	// MODIFIED by Jakub Pajek (clique config: variable period)
+	//cliqueChainConfig.Clique = &params.CliqueConfig{
+	cliqueChainConfig.Clique = []params.CliqueConfigEntry{
+		{
+			Period: 10,
+			// MODIFIED by Jakub Pajek (clique params)
+			Epoch: params.CliqueEpoch,
+			// ADDED by Jakub Pajek (clique config: block reward)
+			BlockReward: params.CliqueBlockReward,
+			// ADDED by Jakub Pajek (clique config: voting rule)
+			VotingRule: params.CliqueVotingRule,
+			// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+			VotingRulePrivHardFork2: params.CliqueVotingRule,
+			// ADDED by Jakub Pajek (clique config: min stall period)
+			MinStallPeriod: params.CliqueMinStallPeriod,
+			// ADDED by Jakub Pajek (clique config: min offline time)
+			MinOfflineTime: params.CliqueMinOfflineTime,
+			// ADDED by Jakub Pajek (clique config: min strike count)
+			MinStrikeCount: params.CliqueMinStrikeCount,
+		},
 	}
 
 	signer := types.LatestSigner(params.TestChainConfig)
@@ -120,8 +144,13 @@ func newTestWorkerBackend(t *testing.T, chainConfig *params.ChainConfig, engine 
 	}
 	switch e := engine.(type) {
 	case *clique.Clique:
-		gspec.ExtraData = make([]byte, 32+common.AddressLength+crypto.SignatureLength)
-		copy(gspec.ExtraData[32:32+common.AddressLength], testBankAddress.Bytes())
+		// MODIFIED by Jakub Pajek BEG (clique permissions)
+		//gspec.ExtraData = make([]byte, 32+common.AddressLength+crypto.SignatureLength)
+		//copy(gspec.ExtraData[32:32+common.AddressLength], testBankAddress.Bytes())
+		gspec.ExtraData = make([]byte, params.CliqueExtraVanity+common.AddressLength+1+params.CliqueExtraSeal)
+		copy(gspec.ExtraData[params.CliqueExtraVanity:params.CliqueExtraVanity+common.AddressLength], testBankAddress.Bytes())
+		gspec.ExtraData[params.CliqueExtraVanity+common.AddressLength] = params.CliqueExtraVoterMarker
+		// MODIFIED by Jakub Pajek END (clique permissions)
 		e.Authorize(testBankAddress, func(account accounts.Account, s string, data []byte) ([]byte, error) {
 			return crypto.Sign(crypto.Keccak256(data), testBankKey)
 		})
@@ -129,7 +158,9 @@ func newTestWorkerBackend(t *testing.T, chainConfig *params.ChainConfig, engine 
 	default:
 		t.Fatalf("unexpected consensus engine type: %T", engine)
 	}
-	chain, err := core.NewBlockChain(db, &core.CacheConfig{TrieDirtyDisabled: true}, gspec, nil, engine, vm.Config{}, nil, nil)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//chain, err := core.NewBlockChain(db, &core.CacheConfig{TrieDirtyDisabled: true}, gspec, nil, engine, vm.Config{}, nil, nil)
+	chain, err := core.NewBlockChain(db, &core.CacheConfig{TrieDirtyDisabled: true}, gspec, nil, engine, vm.Config{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("core.NewBlockChain failed: %v", err)
 	}
@@ -171,14 +202,43 @@ func TestGenerateAndImportBlock(t *testing.T) {
 		db     = rawdb.NewMemoryDatabase()
 		config = *params.AllCliqueProtocolChanges
 	)
-	config.Clique = &params.CliqueConfig{Period: 1, Epoch: 30000}
-	engine := clique.New(config.Clique, db)
-
-	w, b := newTestWorker(t, &config, engine, db, 0)
+	if isClique {
+		chainConfig = *params.AllCliqueProtocolChanges
+		// MODIFIED by Jakub Pajek (clique config: variable period)
+		//chainConfig.Clique = &params.CliqueConfig{Period: 1, Epoch: 30000}
+		chainConfig.Clique = []params.CliqueConfigEntry{
+			{
+				Period: 1,
+				// MODIFIED by Jakub Pajek (clique params)
+				Epoch: params.CliqueEpoch,
+				// ADDED by Jakub Pajek (clique config: block reward)
+				BlockReward: params.CliqueBlockReward,
+				// ADDED by Jakub Pajek (clique config: voting rule)
+				VotingRule: params.CliqueVotingRule,
+				// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+				VotingRulePrivHardFork2: params.CliqueVotingRule,
+				// ADDED by Jakub Pajek (clique config: min stall period)
+				MinStallPeriod: params.CliqueMinStallPeriod,
+				// ADDED by Jakub Pajek (clique config: min offline time)
+				MinOfflineTime: params.CliqueMinOfflineTime,
+				// ADDED by Jakub Pajek (clique config: min strike count)
+				MinStrikeCount: params.CliqueMinStrikeCount,
+			},
+		}
+		// MODIFIED by Jakub Pajek (clique options config)
+		//engine = clique.New(chainConfig.Clique, db)
+		engine = clique.New(chainConfig.Clique, clique.Config{VoterMode: true}, db)
+	} else {
+		chainConfig = *params.AllEthashProtocolChanges
+		engine = ethash.NewFaker()
+	}
+	w, b := newTestWorker(t, &chainConfig, engine, db, 0)
 	defer w.close()
 
 	// This test chain imports the mined blocks.
-	chain, _ := core.NewBlockChain(rawdb.NewMemoryDatabase(), nil, b.genesis, nil, engine, vm.Config{}, nil, nil)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//chain, _ := core.NewBlockChain(rawdb.NewMemoryDatabase(), nil, b.genesis, nil, engine, vm.Config{}, nil, nil)
+	chain, _ := core.NewBlockChain(rawdb.NewMemoryDatabase(), nil, b.genesis, nil, engine, vm.Config{}, nil, nil, nil)
 	defer chain.Stop()
 
 	// Ignore empty commit here for less noise.
@@ -213,7 +273,9 @@ func TestEmptyWorkEthash(t *testing.T) {
 	testEmptyWork(t, ethashChainConfig, ethash.NewFaker())
 }
 func TestEmptyWorkClique(t *testing.T) {
-	testEmptyWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	// MODIFIED by Jakub Pajek (clique options config)
+	//testEmptyWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	testEmptyWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, clique.Config{VoterMode: true}, rawdb.NewMemoryDatabase()))
 }
 
 func testEmptyWork(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine) {
@@ -246,7 +308,69 @@ func testEmptyWork(t *testing.T, chainConfig *params.ChainConfig, engine consens
 	w.start() // Start mining!
 	select {
 	case <-taskCh:
-	case <-time.NewTimer(3 * time.Second).C:
+	case <-time.NewTimer(time.Second).C:
+		t.Error("new task timeout")
+	}
+}
+
+func TestRegenerateMiningBlockEthash(t *testing.T) {
+	testRegenerateMiningBlock(t, ethashChainConfig, ethash.NewFaker())
+}
+
+func TestRegenerateMiningBlockClique(t *testing.T) {
+	// MODIFIED by Jakub Pajek (clique options config)
+	//testRegenerateMiningBlock(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	testRegenerateMiningBlock(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, clique.Config{VoterMode: true}, rawdb.NewMemoryDatabase()))
+}
+
+func testRegenerateMiningBlock(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine) {
+	defer engine.Close()
+
+	w, b := newTestWorker(t, chainConfig, engine, rawdb.NewMemoryDatabase(), 0)
+	defer w.close()
+
+	var taskCh = make(chan struct{}, 3)
+
+	taskIndex := 0
+	w.newTaskHook = func(task *task) {
+		if task.block.NumberU64() == 1 {
+			// The first task is an empty task, the second
+			// one has 1 pending tx, the third one has 2 txs
+			if taskIndex == 2 {
+				receiptLen, balance := 2, big.NewInt(2000)
+				if len(task.receipts) != receiptLen {
+					t.Errorf("receipt number mismatch: have %d, want %d", len(task.receipts), receiptLen)
+				}
+				if task.state.GetBalance(testUserAddress).Cmp(balance) != 0 {
+					t.Errorf("account balance mismatch: have %d, want %d", task.state.GetBalance(testUserAddress), balance)
+				}
+			}
+			taskCh <- struct{}{}
+			taskIndex += 1
+		}
+	}
+	w.skipSealHook = func(task *task) bool {
+		return true
+	}
+	w.fullTaskHook = func() {
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	w.start()
+	// Ignore the first two works
+	for i := 0; i < 2; i += 1 {
+		select {
+		case <-taskCh:
+		case <-time.NewTimer(time.Second).C:
+			t.Error("new task timeout")
+		}
+	}
+	b.txPool.AddLocals(newTxs)
+	time.Sleep(time.Second)
+
+	select {
+	case <-taskCh:
+	case <-time.NewTimer(time.Second).C:
 		t.Error("new task timeout")
 	}
 }
@@ -256,7 +380,9 @@ func TestAdjustIntervalEthash(t *testing.T) {
 }
 
 func TestAdjustIntervalClique(t *testing.T) {
-	testAdjustInterval(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	// MODIFIED by Jakub Pajek (clique options config)
+	//testAdjustInterval(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	testAdjustInterval(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, clique.Config{VoterMode: true}, rawdb.NewMemoryDatabase()))
 }
 
 func testAdjustInterval(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine) {
@@ -350,7 +476,9 @@ func TestGetSealingWorkEthash(t *testing.T) {
 }
 
 func TestGetSealingWorkClique(t *testing.T) {
-	testGetSealingWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	// MODIFIED by Jakub Pajek (clique options config)
+	//testGetSealingWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+	testGetSealingWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, clique.Config{VoterMode: true}, rawdb.NewMemoryDatabase()))
 }
 
 func TestGetSealingWorkPostMerge(t *testing.T) {
@@ -366,7 +494,10 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 	w, b := newTestWorker(t, chainConfig, engine, rawdb.NewMemoryDatabase(), 0)
 	defer w.close()
 
-	w.setExtra([]byte{0x01, 0x02})
+	// MODIFIED by Jakub Pajek (zero size extra)
+	//w.setExtra([]byte{0x01, 0x02})
+	w.setExtra([]byte{})
+	w.postSideBlock(core.ChainSideEvent{Block: b.uncleBlock})
 
 	w.skipSealHook = func(task *task) bool {
 		return true
@@ -383,7 +514,9 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 		}
 		_, isClique := engine.(*clique.Clique)
 		if !isClique {
-			if len(block.Extra()) != 2 {
+			// MODIFIED by Jakub Pajek (zero size extra)
+			//if len(block.Extra()) != 2 {
+			if len(block.Extra()) != 0 {
 				t.Error("Unexpected extra field")
 			}
 			if block.Coinbase() != coinbase {

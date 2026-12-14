@@ -21,12 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"runtime"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/clique"
@@ -55,7 +53,6 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/dnsdisc"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -145,6 +142,12 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if err != nil {
 		return nil, err
 	}
+	// ADDED by Jakub Pajek (clique options config)
+	cliqueOptions := config.Clique
+	// MODIFIED by Jakub Pajek (clique options config)
+	//engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, config.Miner.Notify, config.Miner.Noverify, chainDb)
+	engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, &cliqueOptions, config.Miner.Notify, config.Miner.Noverify, chainDb)
+
 	eth := &Ethereum{
 		config:            config,
 		merger:            consensus.NewMerger(chainDb),
@@ -201,7 +204,9 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if config.OverrideVerkle != nil {
 		overrides.OverrideVerkle = config.OverrideVerkle
 	}
-	eth.blockchain, err = core.NewBlockChain(chainDb, cacheConfig, config.Genesis, &overrides, eth.engine, vmConfig, eth.shouldPreserve, &config.TxLookupLimit)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//eth.blockchain, err = core.NewBlockChain(chainDb, cacheConfig, config.Genesis, &overrides, eth.engine, vmConfig, eth.shouldPreserve, &config.TxLookupLimit)
+	eth.blockchain, err = core.NewBlockChain(chainDb, cacheConfig, config.Genesis, &overrides, eth.engine, vmConfig, eth.shouldPreserve, eth.isDeterministic, &config.TxLookupLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -276,20 +281,24 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 }
 
 func makeExtraData(extra []byte) []byte {
-	if len(extra) == 0 {
-		// create default extradata
-		extra, _ = rlp.EncodeToBytes([]interface{}{
-			uint(params.VersionMajor<<16 | params.VersionMinor<<8 | params.VersionPatch),
-			"geth",
-			runtime.Version(),
-			runtime.GOOS,
-		})
-	}
-	if uint64(len(extra)) > params.MaximumExtraDataSize {
-		log.Warn("Miner extra data exceed limit", "extra", hexutil.Bytes(extra), "limit", params.MaximumExtraDataSize)
-		extra = nil
-	}
-	return extra
+	// MODIFIED by Jakub Pajek (zero size extra)
+	/*
+		if len(extra) == 0 {
+			// create default extradata
+			extra, _ = rlp.EncodeToBytes([]interface{}{
+				uint(params.VersionMajor<<16 | params.VersionMinor<<8 | params.VersionPatch),
+				"geth",
+				runtime.Version(),
+				runtime.GOOS,
+			})
+		}
+		if uint64(len(extra)) > params.MaximumExtraDataSize {
+			log.Warn("Miner extra data exceed limit", "extra", hexutil.Bytes(extra), "limit", params.MaximumExtraDataSize)
+			extra = nil
+		}
+		return extra
+	*/
+	return nil
 }
 
 // APIs return the collection of RPC services the ethereum package offers.
@@ -336,7 +345,21 @@ func (s *Ethereum) Etherbase() (eb common.Address, err error) {
 	if etherbase != (common.Address{}) {
 		return etherbase, nil
 	}
-	return common.Address{}, errors.New("etherbase must be explicitly specified")
+	// ADDED by Jakub Pajek BEG (revert require explicit etherbase address)
+	if wallets := s.AccountManager().Wallets(); len(wallets) > 0 {
+		if accounts := wallets[0].Accounts(); len(accounts) > 0 {
+			etherbase := accounts[0].Address
+
+			s.lock.Lock()
+			s.etherbase = etherbase
+			s.lock.Unlock()
+
+			log.Info("Etherbase automatically configured", "address", etherbase)
+			return etherbase, nil
+		}
+	}
+	// ADDED by Jakub Pajek END (revert require explicit etherbase address)
+	return common.Address{}, fmt.Errorf("etherbase must be explicitly specified")
 }
 
 // isLocalBlock checks whether the specified block is mined
@@ -371,6 +394,7 @@ func (s *Ethereum) isLocalBlock(header *types.Header) bool {
 // during the chain reorg depending on whether the author of block
 // is a local account.
 func (s *Ethereum) shouldPreserve(header *types.Header) bool {
+	// MEMO by Jakub Pajek (clique special case)
 	// The reason we need to disable the self-reorg preserving for clique
 	// is it can be probable to introduce a deadlock.
 	//
@@ -391,6 +415,16 @@ func (s *Ethereum) shouldPreserve(header *types.Header) bool {
 		return false
 	}
 	return s.isLocalBlock(header)
+}
+
+// ADDED by Jakub Pajek (deterministic fork choice rules)
+// isDeterministic returns true if deterministic chain reorg rules should
+// be used, which is the case for clique in order to avoid deadlocks.
+func (s *Ethereum) isDeterministic() bool {
+	if _, ok := s.engine.(*clique.Clique); ok {
+		return true
+	}
+	return false
 }
 
 // SetEtherbase sets the mining reward address.
@@ -440,7 +474,9 @@ func (s *Ethereum) StartMining() error {
 		// introduced to speed sync times.
 		s.handler.acceptTxs.Store(true)
 
-		go s.miner.Start()
+		// MODIFIED by Jakub Pajek (revert require explicit etherbase address)
+		//go s.miner.Start()
+		go s.miner.Start(eb)
 	}
 	return nil
 }
@@ -476,7 +512,9 @@ func (s *Ethereum) ArchiveMode() bool                  { return s.config.NoPruni
 func (s *Ethereum) BloomIndexer() *core.ChainIndexer   { return s.bloomIndexer }
 func (s *Ethereum) Merger() *consensus.Merger          { return s.merger }
 func (s *Ethereum) SyncMode() downloader.SyncMode {
-	mode, _ := s.handler.chainSync.modeAndLocalHead()
+	// MODIFIED by Jakub Pajek (sync peers with same td but different hashes)
+	//mode, _ := s.handler.chainSync.modeAndLocalHead()
+	mode, _, _ := s.handler.chainSync.modeAndLocalHead()
 	return mode
 }
 

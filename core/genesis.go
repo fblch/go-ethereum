@@ -31,7 +31,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
@@ -388,9 +387,13 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *trie.Database, gen
 	return newcfg, stored, nil
 }
 
-// LoadChainConfig loads the stored chain config if it is already present in
-// database, otherwise, return the config in the provided genesis specification.
-func LoadChainConfig(db ethdb.Database, genesis *Genesis) (*params.ChainConfig, error) {
+// LoadCliqueConfig loads the stored clique config if the chain config
+// is already present in database, otherwise, return the config in the
+// provided genesis specification. Note the returned clique config can
+// be nil if we are not in the clique network.
+// MODIFIED by Jakub Pajek (clique config: variable period)
+// func LoadCliqueConfig(db ethdb.Database, genesis *Genesis) (*params.CliqueConfig, error) {
+func LoadCliqueConfig(db ethdb.Database, genesis *Genesis) (params.CliqueConfig, error) {
 	// Load the stored chain config from the database. It can be nil
 	// in case the database is empty. Notably, we only care about the
 	// chain config corresponds to the canonical chain.
@@ -504,8 +507,12 @@ func (g *Genesis) Commit(db ethdb.Database, triedb *trie.Database) (*types.Block
 	if err := config.CheckConfigForkOrder(); err != nil {
 		return nil, err
 	}
-	if config.Clique != nil && len(block.Extra()) < 32+crypto.SignatureLength {
-		return nil, errors.New("can't start clique chain without signers")
+	// MODIFIED by Jakub Pajek (clique params)
+	//if config.Clique != nil && len(block.Extra()) < 32+crypto.SignatureLength {
+	if config.Clique != nil {
+		if signersCount := (len(block.Extra()) - params.CliqueExtraVanity - params.CliqueExtraSeal) / (common.AddressLength + 1); signersCount <= 0 {
+			return nil, errors.New("can't start clique chain without signers")
+		}
 	}
 	// All the checks has passed, flush the states derived from the genesis
 	// specification as well as the specification itself into the provided
@@ -539,8 +546,9 @@ func (g *Genesis) MustCommit(db ethdb.Database) *types.Block {
 // DefaultGenesisBlock returns the Ethereum main net genesis block.
 func DefaultGenesisBlock() *Genesis {
 	return &Genesis{
-		Config:     params.MainnetChainConfig,
-		Nonce:      66,
+		Config: params.MainnetChainConfig,
+		Nonce:  66,
+		// MEMO by Jakub Pajek (zero size extra)
 		ExtraData:  hexutil.MustDecode("0x11bbe8db4e347b4e8c937c1c8370e4b5ed33adb3db69cbdb7a38e1e50b1b82fa"),
 		GasLimit:   5000,
 		Difficulty: big.NewInt(17179869184),
@@ -548,11 +556,25 @@ func DefaultGenesisBlock() *Genesis {
 	}
 }
 
+// DefaultRinkebyGenesisBlock returns the Rinkeby network genesis block.
+func DefaultRinkebyGenesisBlock() *Genesis {
+	return &Genesis{
+		Config:    params.RinkebyChainConfig,
+		Timestamp: 1492009146,
+		// MEMO by Jakub Pajek (zero size extra)
+		ExtraData:  hexutil.MustDecode("0x52657370656374206d7920617574686f7269746168207e452e436172746d616e42eb768f2244c8811c63729a21a3569731535f067ffc57839b00206d1ad20c69a1981b489f772031b279182d99e65703f0076e4812653aab85fca0f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		GasLimit:   4700000,
+		Difficulty: big.NewInt(1),
+		Alloc:      decodePrealloc(rinkebyAllocData),
+	}
+}
+
 // DefaultGoerliGenesisBlock returns the Görli network genesis block.
 func DefaultGoerliGenesisBlock() *Genesis {
 	return &Genesis{
-		Config:     params.GoerliChainConfig,
-		Timestamp:  1548854791,
+		Config:    params.GoerliChainConfig,
+		Timestamp: 1548854791,
+		// MEMO by Jakub Pajek (zero size extra)
 		ExtraData:  hexutil.MustDecode("0x22466c6578692069732061207468696e6722202d204166726900000000000000e0a2bd4258d2768837baa26a28fe71dc079f84c70000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
 		GasLimit:   10485760,
 		Difficulty: big.NewInt(1),
@@ -563,8 +585,9 @@ func DefaultGoerliGenesisBlock() *Genesis {
 // DefaultSepoliaGenesisBlock returns the Sepolia network genesis block.
 func DefaultSepoliaGenesisBlock() *Genesis {
 	return &Genesis{
-		Config:     params.SepoliaChainConfig,
-		Nonce:      0,
+		Config: params.SepoliaChainConfig,
+		Nonce:  0,
+		// MEMO by Jakub Pajek (zero size extra)
 		ExtraData:  []byte("Sepolia, Athens, Attica, Greece!"),
 		GasLimit:   0x1c9c380,
 		Difficulty: big.NewInt(0x20000),
@@ -576,11 +599,34 @@ func DefaultSepoliaGenesisBlock() *Genesis {
 // DeveloperGenesisBlock returns the 'geth --dev' genesis block.
 func DeveloperGenesisBlock(gasLimit uint64, faucet common.Address) *Genesis {
 	// Override the default period to the user requested one
-	config := *params.AllDevChainProtocolChanges
+	config := *params.AllCliqueProtocolChanges
+	// MODIFIED by Jakub Pajek (clique config: variable period)
+	//config.Clique = &params.CliqueConfig{
+	config.Clique = []params.CliqueConfigEntry{
+		{
+			Period: period,
+			Epoch:  config.Clique[0].Epoch,
+			// ADDED by Jakub Pajek (clique config: block reward)
+			BlockReward: config.Clique[0].BlockReward,
+			// ADDED by Jakub Pajek (clique config: voting rule)
+			VotingRule: config.Clique[0].VotingRule,
+			// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+			VotingRulePrivHardFork2: config.Clique[0].VotingRulePrivHardFork2,
+			// ADDED by Jakub Pajek (clique config: min stall period)
+			MinStallPeriod: config.Clique[0].MinStallPeriod,
+			// ADDED by Jakub Pajek (clique config: min offline time)
+			MinOfflineTime: config.Clique[0].MinOfflineTime,
+			// ADDED by Jakub Pajek (clique config: min strike count)
+			MinStrikeCount: config.Clique[0].MinStrikeCount,
+		},
+	}
 
 	// Assemble and return the genesis with the precompiles and faucet pre-funded
 	return &Genesis{
-		Config:     &config,
+		Config: &config,
+		// MODIFIED by Jakub Pajek (clique permissions)
+		//ExtraData:  append(append(make([]byte, 32), faucet[:]...), make([]byte, crypto.SignatureLength)...),
+		ExtraData:  append(append(append(make([]byte, params.CliqueExtraVanity), faucet[:]...), params.CliqueExtraVoterMarker), make([]byte, params.CliqueExtraSeal)...),
 		GasLimit:   gasLimit,
 		BaseFee:    big.NewInt(params.InitialBaseFee),
 		Difficulty: big.NewInt(0),

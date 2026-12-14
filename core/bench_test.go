@@ -162,10 +162,18 @@ func genTxRing(naccounts int) func(int, *BlockGen) {
 func genUncles(i int, gen *BlockGen) {
 	if i >= 7 {
 		b2 := gen.PrevBlock(i - 6).Header()
-		b2.Extra = []byte("foo")
+		// MODIFIED by Jakub Pajek BEG (zero size extra)
+		//b2.Extra = []byte("foo")
+		b2.Extra = []byte{}
+		b2.Nonce = types.EncodeNonce(666)
+		// MODIFIED by Jakub Pajek END (zero size extra)
 		gen.AddUncle(b2)
 		b3 := gen.PrevBlock(i - 6).Header()
-		b3.Extra = []byte("bar")
+		// MODIFIED by Jakub Pajek BEG (zero size extra)
+		//b3.Extra = []byte("bar")
+		b3.Extra = []byte{}
+		b3.Nonce = types.EncodeNonce(667)
+		// MODIFIED by Jakub Pajek END (zero size extra)
 		gen.AddUncle(b3)
 	}
 }
@@ -195,7 +203,9 @@ func benchInsertChain(b *testing.B, disk bool, gen func(int, *BlockGen)) {
 
 	// Time the insertion of the new chain.
 	// State and blocks are stored in the same DB.
-	chainman, _ := NewBlockChain(db, nil, gspec, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//chainman, _ := NewBlockChain(db, nil, gspec, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
+	chainman, _ := NewBlockChain(db, nil, gspec, nil, ethash.NewFaker(), vm.Config{}, nil, nil, nil)
 	defer chainman.Stop()
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -307,7 +317,9 @@ func benchReadChain(b *testing.B, full bool, count uint64) {
 		if err != nil {
 			b.Fatalf("error opening database at %v: %v", dir, err)
 		}
-		chain, err := NewBlockChain(db, &cacheConfig, nil, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
+		// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+		//chain, err := NewBlockChain(db, &cacheConfig, nil, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
+		chain, err := NewBlockChain(db, &cacheConfig, nil, nil, ethash.NewFaker(), vm.Config{}, nil, nil, nil)
 		if err != nil {
 			b.Fatalf("error creating chain: %v", err)
 		}

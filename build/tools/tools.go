@@ -24,4 +24,10 @@ import (
 	_ "github.com/fjl/gencodec"
 	_ "github.com/golang/protobuf/protoc-gen-go"
 	_ "golang.org/x/tools/cmd/stringer"
+
+	// ADDED by Jakub Pajek BEG (revert mobile nuke)
+	// Tool imports for mobile build.
+	_ "golang.org/x/mobile/cmd/gobind"
+	_ "golang.org/x/mobile/cmd/gomobile"
+	// ADDED by Jakub Pajek END (revert mobile nuke)
 )

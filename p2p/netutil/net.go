@@ -26,7 +26,8 @@ import (
 	"strings"
 )
 
-var lan4, lan6, special4, special6 Netlist
+// MODIFIED by Jakub Pajek (mobile connectivity)
+var lan4, lan6, special4, special6, mobileLan4, mobileLan6 Netlist
 
 func init() {
 	// Lists from RFC 5735, RFC 5156,
@@ -63,6 +64,14 @@ func init() {
 	special6.Add("2001:20::/28")
 	special6.Add("2001:db8::/32")
 	special6.Add("2002::/16")
+
+	// ADDED by Jakub Pajek (mobile connectivity)
+	mobileLan4.Add("10.0.0.0/8")  // Private Use
+	mobileLan4.Add("100.0.0.0/8") // Shared Address Space for CGN
+
+	// ADDED by Jakub Pajek (mobile connectivity)
+	// mobileLan6 left blank for now
+	//mobileLan6.Add(...) // Link-Local
 }
 
 // Netlist is a list of IP networks.
@@ -135,6 +144,15 @@ func (l *Netlist) Contains(ip net.IP) bool {
 	return false
 }
 
+// ADDED by Jakub Pajek (mobile connectivity)
+// IsMobileLAN reports whether an IP is a local mobile network address.
+func IsMobileLAN(ip net.IP) bool {
+	if v4 := ip.To4(); v4 != nil {
+		return mobileLan4.Contains(v4)
+	}
+	return mobileLan6.Contains(ip)
+}
+
 // IsLAN reports whether an IP is a local network address.
 func IsLAN(ip net.IP) bool {
 	if ip.IsLoopback() {
@@ -173,6 +191,8 @@ var (
 //   - Special network addresses are never valid.
 //   - Loopback addresses are OK if relayed by a loopback host.
 //   - LAN addresses are OK if relayed by a LAN host.
+//     MODIFIED by Jakub Pajek (mobile connectivity)
+//     With exception of mobile network LAN addresses, which can be relayed by WAN host.
 //   - All other addresses are always acceptable.
 func CheckRelayIP(sender, addr net.IP) error {
 	if len(addr) != net.IPv4len && len(addr) != net.IPv6len {
@@ -187,7 +207,11 @@ func CheckRelayIP(sender, addr net.IP) error {
 	if addr.IsLoopback() && !sender.IsLoopback() {
 		return errLoopback
 	}
-	if IsLAN(addr) && !IsLAN(sender) {
+	// MODIFIED by Jakub Pajek (mobile connectivity)
+	// Allow mobile devices to relay their LAN addresses to WAN bootnodes,
+	// because mobile devices can directly connect to eachother behind NAT.
+	//if IsLAN(addr) && !IsLAN(sender) {
+	if !IsMobileLAN(addr) && (IsLAN(addr) && !IsLAN(sender)) {
 		return errLAN
 	}
 	return nil
