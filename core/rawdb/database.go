@@ -459,6 +459,8 @@ func InspectDatabase(db ethdb.Database, keyPrefix, keyStart []byte) error {
 		bloomBits       stat
 		beaconHeaders   stat
 		cliqueSnaps     stat
+		// ADDED by Jakub Pajek (persistent clique proposals)
+		cliqueProposals stat
 
 		// Les statistic
 		chtTrieNodes   stat
@@ -513,8 +515,15 @@ func InspectDatabase(db ethdb.Database, keyPrefix, keyStart []byte) error {
 			bloomBits.Add(size)
 		case bytes.HasPrefix(key, skeletonHeaderPrefix) && len(key) == (len(skeletonHeaderPrefix)+8):
 			beaconHeaders.Add(size)
-		case bytes.HasPrefix(key, CliqueSnapshotPrefix) && len(key) == 7+common.HashLength:
+			// MODIFIED by Jakub Pajek BEG (rlp encoded shapshots)
+		//case bytes.HasPrefix(key, CliqueSnapshotPrefix) && len(key) == 7+common.HashLength:
+		case (bytes.HasPrefix(key, CliqueSnapshotJsonPrefix) && len(key) == len(CliqueSnapshotJsonPrefix)+common.HashLength) ||
+			(bytes.HasPrefix(key, CliqueSnapshotRlpPrefix) && len(key) == len(CliqueSnapshotRlpPrefix)+common.HashLength):
 			cliqueSnaps.Add(size)
+			// ADDED by Jakub Pajek BEG (persistent clique proposals)
+		case bytes.Equal(key, CliqueProposalsJsonKey) || bytes.Equal(key, CliqueProposalsRlpKey):
+			cliqueProposals.Add(size)
+		// ADDED by Jakub Pajek END (persistent clique proposals)
 		case bytes.HasPrefix(key, ChtTablePrefix) ||
 			bytes.HasPrefix(key, ChtIndexTablePrefix) ||
 			bytes.HasPrefix(key, ChtPrefix): // Canonical hash trie
@@ -530,6 +539,8 @@ func InspectDatabase(db ethdb.Database, keyPrefix, keyStart []byte) error {
 				lastPivotKey, fastTrieProgressKey, snapshotDisabledKey, SnapshotRootKey, snapshotJournalKey,
 				snapshotGeneratorKey, snapshotRecoveryKey, txIndexTailKey, fastTxLookupLimitKey,
 				uncleanShutdownKey, badBlockKey, transitionStatusKey, skeletonSyncStatusKey,
+				// ADDED by Jakub Pajek (unaccounted data fix)
+				snapshotSyncStatusKey,
 			} {
 				if bytes.Equal(key, meta) {
 					metadata.Add(size)
@@ -564,6 +575,8 @@ func InspectDatabase(db ethdb.Database, keyPrefix, keyStart []byte) error {
 		{"Key-Value store", "Storage snapshot", storageSnaps.Size(), storageSnaps.Count()},
 		{"Key-Value store", "Beacon sync headers", beaconHeaders.Size(), beaconHeaders.Count()},
 		{"Key-Value store", "Clique snapshots", cliqueSnaps.Size(), cliqueSnaps.Count()},
+		// ADDED by Jakub Pajek END (persistent clique proposals)
+		{"Key-Value store", "Clique proposals", cliqueProposals.Size(), cliqueProposals.Count()},
 		{"Key-Value store", "Singleton metadata", metadata.Size(), metadata.Count()},
 		{"Light client", "CHT trie nodes", chtTrieNodes.Size(), chtTrieNodes.Count()},
 		{"Light client", "Bloom trie nodes", bloomTrieNodes.Size(), bloomTrieNodes.Count()},

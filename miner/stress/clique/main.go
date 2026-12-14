@@ -152,7 +152,16 @@ func makeGenesis(faucets []*ecdsa.PrivateKey, sealers []*ecdsa.PrivateKey) *core
 	genesis.GasLimit = 25000000
 
 	genesis.Config.ChainID = big.NewInt(18)
-	genesis.Config.Clique.Period = 1
+	// ADDED by Jakub Pajek (chain config: refundable fees)
+	genesis.Config.RefundableFees = true
+	// ADDED by Jakub Pajek BEG (hard fork: list)
+	genesis.Config.PrivateHardFork1Block = big.NewInt(0)
+	genesis.Config.PrivateHardFork2Block = big.NewInt(0)
+	genesis.Config.PrivateHardFork3Block = big.NewInt(0)
+	// ADDED by Jakub Pajek END (hard fork: list)
+	// MODIFIED by Jakub Pajek (clique config: variable period)
+	//genesis.Config.Clique.Period = 1
+	genesis.Config.Clique[0].Period = 1
 
 	genesis.Alloc = core.GenesisAlloc{}
 	for _, faucet := range faucets {
@@ -172,10 +181,16 @@ func makeGenesis(faucets []*ecdsa.PrivateKey, sealers []*ecdsa.PrivateKey) *core
 			}
 		}
 	}
-	genesis.ExtraData = make([]byte, 32+len(signers)*common.AddressLength+65)
+	// MODIFIED by Jakub Pajek BEG (clique permissions)
+	//genesis.ExtraData = make([]byte, 32+len(signers)*common.AddressLength+65)
+	genesis.ExtraData = make([]byte, params.CliqueExtraVanity+len(signers)*(common.AddressLength+1)+params.CliqueExtraSeal)
 	for i, signer := range signers {
-		copy(genesis.ExtraData[32+i*common.AddressLength:], signer[:])
+		//copy(genesis.ExtraData[32+i*common.AddressLength:], signer[:])
+		index := params.CliqueExtraVanity + i*(common.AddressLength+1)
+		copy(genesis.ExtraData[index:], signer[:])
+		genesis.ExtraData[index+common.AddressLength] = params.CliqueExtraVoterMarker
 	}
+	// MODIFIED by Jakub Pajek END (clique permissions)
 	// Return the genesis block for initialization
 	return genesis
 }
@@ -208,6 +223,8 @@ func makeSealer(genesis *core.Genesis) (*node.Node, *eth.Ethereum, error) {
 		DatabaseHandles: 256,
 		TxPool:          txpool.DefaultConfig,
 		GPO:             ethconfig.Defaults.GPO,
+		// ADDED by Jakub Pajek BEG (clique options config)
+		Clique: ethconfig.Defaults.Clique,
 		Miner: miner.Config{
 			GasCeil:  genesis.GasLimit * 11 / 10,
 			GasPrice: big.NewInt(1),

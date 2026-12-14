@@ -214,7 +214,9 @@ type backendMock struct {
 
 func newBackendMock() *backendMock {
 	config := &params.ChainConfig{
-		ChainID:             big.NewInt(42),
+		ChainID: big.NewInt(42),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:      false,
 		HomesteadBlock:      big.NewInt(0),
 		DAOForkBlock:        nil,
 		DAOForkSupport:      true,
@@ -236,8 +238,10 @@ func newBackendMock() *backendMock {
 			GasLimit:   8_000_000,
 			GasUsed:    8_000_000,
 			Time:       555,
-			Extra:      make([]byte, 32),
-			BaseFee:    big.NewInt(10),
+			// MODIFIED by Jakub Pajek (zero size extra)
+			//Extra:      make([]byte, 32),
+			Extra:   make([]byte, 0),
+			BaseFee: big.NewInt(10),
 		},
 		config: config,
 	}
@@ -313,6 +317,18 @@ func (b *backendMock) SubscribeChainHeadEvent(ch chan<- core.ChainHeadEvent) eve
 	return nil
 }
 func (b *backendMock) SubscribeChainSideEvent(ch chan<- core.ChainSideEvent) event.Subscription {
+	return nil
+}
+
+// ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+// SubscribeCanonicalBlockEvent registers a subscription of CanonicalBlockEvent.
+func (b *backendMock) SubscribeCanonicalBlockEvent(ch chan<- core.CanonicalBlockEvent) event.Subscription {
+	return nil
+}
+
+// ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+// SubscribeLostBlockEvent registers a subscription of LostBlockEvent.
+func (b *backendMock) SubscribeLostBlockEvent(ch chan<- core.LostBlockEvent) event.Subscription {
 	return nil
 }
 func (b *backendMock) SendTx(ctx context.Context, signedTx *types.Transaction) error { return nil }

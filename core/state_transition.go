@@ -332,8 +332,10 @@ func (st *StateTransition) TransitionDb() (*ExecutionResult, error) {
 	}
 
 	var (
-		msg              = st.msg
-		sender           = vm.AccountRef(msg.From)
+		msg    = st.msg
+		sender = vm.AccountRef(msg.From)
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		refundableFees   = st.evm.ChainConfig().RefundableFees
 		rules            = st.evm.ChainConfig().Rules(st.evm.Context.BlockNumber, st.evm.Context.Random != nil, st.evm.Context.Time)
 		contractCreation = msg.To == nil
 	)
@@ -377,25 +379,42 @@ func (st *StateTransition) TransitionDb() (*ExecutionResult, error) {
 
 	if !rules.IsLondon {
 		// Before EIP-3529: refunds were capped to gasUsed / 2
-		st.refundGas(params.RefundQuotient)
+		// MODIFIED by Jakub Pajek (tx fee refund)
+		// MODIFIED by Jakub Pajek (chain config: refundable fees)
+		//st.refundGas(params.RefundQuotient)
+		st.refundGas(params.RefundQuotient, refundableFees)
 	} else {
 		// After EIP-3529: refunds are capped to gasUsed / 5
-		st.refundGas(params.RefundQuotientEIP3529)
-	}
-	effectiveTip := msg.GasPrice
-	if rules.IsLondon {
-		effectiveTip = cmath.BigMin(msg.GasTipCap, new(big.Int).Sub(msg.GasFeeCap, st.evm.Context.BaseFee))
+		// MODIFIED by Jakub Pajek (tx fee refund)
+		// MODIFIED by Jakub Pajek (chain config: refundable fees)
+		//st.refundGas(params.RefundQuotientEIP3529)
+		st.refundGas(params.RefundQuotientEIP3529, refundableFees)
 	}
 
-	if st.evm.Config.NoBaseFee && msg.GasFeeCap.Sign() == 0 && msg.GasTipCap.Sign() == 0 {
-		// Skip fee payment when NoBaseFee is set and the fee fields
-		// are 0. This avoids a negative effectiveTip being applied to
-		// the coinbase when simulating calls.
-	} else {
-		fee := new(big.Int).SetUint64(st.gasUsed())
-		fee.Mul(fee, effectiveTip)
-		st.state.AddBalance(st.evm.Context.Coinbase, fee)
+	// MODIFIED by Jakub Pajek BEG (no tx fee rewards)
+	// Unlike adding static block reward to clique, this modification runs regardless of consensus protocol in use
+	// and effectively breaks this client's compatibility with Ethereum's PoW networks.
+	// MODIFIED by Jakub Pajek BEG (chain config: refundable fees)
+	// Compatibility is restored after making refundable fees a config parameter.
+	if !refundableFees {
+		effectiveTip := msg.GasPrice
+		if rules.IsLondon {
+			effectiveTip = cmath.BigMin(msg.GasTipCap, new(big.Int).Sub(msg.GasFeeCap, st.evm.Context.BaseFee))
+		}
+
+		// MEMO by Jakub Pajek: mining reward (tx fee)
+		if st.evm.Config.NoBaseFee && msg.GasFeeCap.Sign() == 0 && msg.GasTipCap.Sign() == 0 {
+			// Skip fee payment when NoBaseFee is set and the fee fields
+			// are 0. This avoids a negative effectiveTip being applied to
+			// the coinbase when simulating calls.
+		} else {
+			fee := new(big.Int).SetUint64(st.gasUsed())
+			fee.Mul(fee, effectiveTip)
+			st.state.AddBalance(st.evm.Context.Coinbase, fee)
+		}
 	}
+	// MODIFIED by Jakub Pajek END (chain config: refundable fees)
+	// MODIFIED by Jakub Pajek END (no tx fee rewards)
 
 	return &ExecutionResult{
 		UsedGas:    st.gasUsed(),
@@ -404,7 +423,11 @@ func (st *StateTransition) TransitionDb() (*ExecutionResult, error) {
 	}, nil
 }
 
-func (st *StateTransition) refundGas(refundQuotient uint64) {
+// MODIFIED by Jakub Pajek (tx fee refund)
+// MODIFIED by Jakub Pajek (chain config: refundable fees)
+// func (st *StateTransition) refundGas(refundQuotient uint64) {
+func (st *StateTransition) refundGas(refundQuotient uint64, refundableFees bool) {
+
 	// Apply refund counter, capped to a refund quotient
 	refund := st.gasUsed() / refundQuotient
 	if refund > st.state.GetRefund() {
@@ -412,9 +435,22 @@ func (st *StateTransition) refundGas(refundQuotient uint64) {
 	}
 	st.gasRemaining += refund
 
-	// Return ETH for remaining gas, exchanged at the original rate.
-	remaining := new(big.Int).Mul(new(big.Int).SetUint64(st.gasRemaining), st.msg.GasPrice)
-	st.state.AddBalance(st.msg.From, remaining)
+	// MODIFIED by Jakub Pajek BEG (tx fee refund)
+	// Unlike adding static block reward to clique, this modification runs regardless of consensus protocol in use
+	// and effectively breaks this client's compatibility with Ethereum's PoW networks.
+	// MODIFIED by Jakub Pajek BEG (chain config: refundable fees)
+	// Compatibility is restored after making refundable fees a config parameter.
+	if refundableFees {
+		// Return ETH for initial gas, exchanged at the original rate.
+		initial := new(big.Int).Mul(new(big.Int).SetUint64(st.initialGas), st.msg.GasPrice)
+		st.state.AddBalance(st.msg.From, initial)
+	} else {
+		// Return ETH for remaining gas, exchanged at the original rate.
+		remaining := new(big.Int).Mul(new(big.Int).SetUint64(st.gasRemaining), st.msg.GasPrice)
+		st.state.AddBalance(st.msg.From, remaining)
+	}
+	// MODIFIED by Jakub Pajek END (chain config: refundable fees)
+	// MODIFIED by Jakub Pajek END (tx fee refund)
 
 	// Also return remaining gas to the block gas counter so it is
 	// available for the next transaction.

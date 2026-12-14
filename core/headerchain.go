@@ -279,7 +279,9 @@ func (hc *HeaderChain) writeHeadersAndSetHead(headers []*types.Header, forker *F
 		}
 	)
 	// Ask the fork choicer if the reorg is necessary
-	if reorg, err := forker.ReorgNeeded(hc.CurrentHeader(), lastHeader); err != nil {
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//if reorg, err := forker.ReorgNeeded(hc.CurrentHeader(), lastHeader); err != nil {
+	if reorg, err := forker.ReorgNeeded(hc.CurrentHeader(), lastHeader, false); err != nil {
 		return nil, err
 	} else if !reorg {
 		if inserted != 0 {
@@ -289,6 +291,7 @@ func (hc *HeaderChain) writeHeadersAndSetHead(headers []*types.Header, forker *F
 	}
 	// Special case, all the inserted headers are already on the canonical
 	// header chain, skip the reorg operation.
+	// TODO (?) by Jakub Pajek (deterministic fork choice rules)
 	if hc.GetCanonicalHash(lastHeader.Number.Uint64()) == lastHash && lastHeader.Number.Uint64() <= hc.CurrentHeader().Number.Uint64() {
 		return result, nil
 	}
@@ -690,4 +693,10 @@ func (hc *HeaderChain) Engine() consensus.Engine { return hc.engine }
 // a header chain does not have blocks available for retrieval.
 func (hc *HeaderChain) GetBlock(hash common.Hash, number uint64) *types.Block {
 	return nil
+}
+
+// ADDED by Jakub Pajek (clique config: variable period)
+// IsStub returns true when using a stub chain header reader during tests
+func (hc *HeaderChain) IsStub() bool {
+	return false
 }

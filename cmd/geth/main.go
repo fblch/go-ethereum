@@ -74,6 +74,11 @@ var (
 		utils.EthashDatasetsInMemoryFlag,
 		utils.EthashDatasetsOnDiskFlag,
 		utils.EthashDatasetsLockMmapFlag,
+		// ADDED by Jakub Pajek BEG (clique options config)
+		utils.CliqueVoterFlag,
+		utils.CliqueSnapshotCacheSizeFlag,
+		utils.CliqueSnapshotCacheCountFlag,
+		// ADDED by Jakub Pajek END (clique options config)
 		utils.TxPoolLocalsFlag,
 		utils.TxPoolNoLocalsFlag,
 		utils.TxPoolJournalFlag,

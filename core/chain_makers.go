@@ -292,7 +292,9 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 		if b.header.Difficulty == nil {
 			if config.TerminalTotalDifficulty == nil {
 				// Clique chain
-				b.header.Difficulty = big.NewInt(2)
+				// MODIFIED by Jakub Pajek (clique 1-n scale difficulties)
+				//b.header.Difficulty = big.NewInt(2)
+				b.header.Difficulty = big.NewInt(1) // single in-turn signer
 			} else {
 				// Post-merge chain
 				b.header.Difficulty = big.NewInt(0)
@@ -315,7 +317,9 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 			gen(i, b)
 		}
 		if b.engine != nil {
-			block, err := b.engine.FinalizeAndAssemble(chainreader, b.header, statedb, b.txs, b.uncles, b.receipts, b.withdrawals)
+			// MODIFIED by Jakub Pajek (clique static block rewards)
+			//block, err := b.engine.FinalizeAndAssemble(chainreader, b.header, statedb, b.txs, b.uncles, b.receipts, b.withdrawals)
+			block, err := b.engine.FinalizeAndAssemble(chainreader, b.header, statedb, b.txs, b.uncles, b.receipts, b.withdrawals, false)
 			if err != nil {
 				panic(err)
 			}
@@ -434,6 +438,9 @@ func (cr *fakeChainReader) Config() *params.ChainConfig {
 	return cr.config
 }
 
+// ADDED by Jakub Pajek (clique config: variable period)
+// IsStub returns true when using a stub chain header reader during tests
+func (cr *fakeChainReader) IsStub() bool                                            { return true }
 func (cr *fakeChainReader) CurrentHeader() *types.Header                            { return nil }
 func (cr *fakeChainReader) GetHeaderByNumber(number uint64) *types.Header           { return nil }
 func (cr *fakeChainReader) GetHeaderByHash(hash common.Hash) *types.Header          { return nil }

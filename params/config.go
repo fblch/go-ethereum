@@ -19,6 +19,7 @@ package params
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -57,7 +58,9 @@ var (
 
 	// MainnetChainConfig is the chain parameters to run a node on the main network.
 	MainnetChainConfig = &ChainConfig{
-		ChainID:                       big.NewInt(1),
+		ChainID: big.NewInt(1),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:                false,
 		HomesteadBlock:                big.NewInt(1_150_000),
 		DAOForkBlock:                  big.NewInt(1_920_000),
 		DAOForkSupport:                true,
@@ -102,7 +105,9 @@ var (
 
 	// SepoliaChainConfig contains the chain parameters to run a node on the Sepolia test network.
 	SepoliaChainConfig = &ChainConfig{
-		ChainID:                       big.NewInt(11155111),
+		ChainID: big.NewInt(11155111),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:                false,
 		HomesteadBlock:                big.NewInt(0),
 		DAOForkBlock:                  nil,
 		DAOForkSupport:                true,
@@ -133,7 +138,9 @@ var (
 
 	// RinkebyChainConfig contains the chain parameters to run a node on the Rinkeby test network.
 	RinkebyChainConfig = &ChainConfig{
-		ChainID:             big.NewInt(4),
+		ChainID: big.NewInt(4),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:      false,
 		HomesteadBlock:      big.NewInt(1),
 		DAOForkBlock:        nil,
 		DAOForkSupport:      true,
@@ -148,9 +155,25 @@ var (
 		BerlinBlock:         big.NewInt(8_290_928),
 		LondonBlock:         big.NewInt(8_897_988),
 		ArrowGlacierBlock:   nil,
-		Clique: &CliqueConfig{
-			Period: 15,
-			Epoch:  30000,
+		// MODIFIED by Jakub Pajek (clique config: variable period)
+		//Clique: &CliqueConfig{
+		Clique: []CliqueConfigEntry{
+			{
+				Period: 15,
+				Epoch:  30000,
+				// ADDED by Jakub Pajek (clique config: block reward)
+				BlockReward: big.NewInt(0),
+				// ADDED by Jakub Pajek (clique config: voting rule)
+				VotingRule: 2, // Set to "majority"
+				// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+				VotingRulePrivHardFork2: 2, // Set to "majority"
+				// ADDED by Jakub Pajek (clique config: min stall period)
+				MinStallPeriod: math.MaxUint64 / 2, // Set to some high value to disable
+				// ADDED by Jakub Pajek (clique config: min offline time)
+				MinOfflineTime: math.MaxUint64 / 2, // Set to some high value to disable
+				// ADDED by Jakub Pajek (clique config: min strike count)
+				MinStrikeCount: math.MaxUint64 / 2, // Set to some high value to disable
+			},
 		},
 	}
 
@@ -176,7 +199,9 @@ var (
 
 	// GoerliChainConfig contains the chain parameters to run a node on the Görli test network.
 	GoerliChainConfig = &ChainConfig{
-		ChainID:                       big.NewInt(5),
+		ChainID: big.NewInt(5),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:                false,
 		HomesteadBlock:                big.NewInt(0),
 		DAOForkBlock:                  nil,
 		DAOForkSupport:                true,
@@ -194,9 +219,25 @@ var (
 		TerminalTotalDifficulty:       big.NewInt(10_790_000),
 		TerminalTotalDifficultyPassed: true,
 		ShanghaiTime:                  newUint64(1678832736),
-		Clique: &CliqueConfig{
-			Period: 15,
-			Epoch:  30000,
+		// MODIFIED by Jakub Pajek (clique config: variable period)
+		//Clique: &CliqueConfig{
+		Clique: []CliqueConfigEntry{
+			{
+				Period: 15,
+				Epoch:  30000,
+				// ADDED by Jakub Pajek (clique config: block reward)
+				BlockReward: big.NewInt(0),
+				// ADDED by Jakub Pajek (clique config: voting rule)
+				VotingRule: 2, // Set to "majority"
+				// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+				VotingRulePrivHardFork2: 2, // Set to "majority"
+				// ADDED by Jakub Pajek (clique config: min stall period)
+				MinStallPeriod: math.MaxUint64 / 2, // Set to some high value to disable
+				// ADDED by Jakub Pajek (clique config: min offline time)
+				MinOfflineTime: math.MaxUint64 / 2, // Set to some high value to disable
+				// ADDED by Jakub Pajek (clique config: min strike count)
+				MinStrikeCount: math.MaxUint64 / 2, // Set to some high value to disable
+			},
 		},
 	}
 
@@ -224,23 +265,30 @@ var (
 	// AllEthashProtocolChanges contains every protocol change (EIPs) introduced
 	// and accepted by the Ethereum core developers into the Ethash consensus.
 	AllEthashProtocolChanges = &ChainConfig{
-		ChainID:                       big.NewInt(1337),
-		HomesteadBlock:                big.NewInt(0),
-		DAOForkBlock:                  nil,
-		DAOForkSupport:                false,
-		EIP150Block:                   big.NewInt(0),
-		EIP155Block:                   big.NewInt(0),
-		EIP158Block:                   big.NewInt(0),
-		ByzantiumBlock:                big.NewInt(0),
-		ConstantinopleBlock:           big.NewInt(0),
-		PetersburgBlock:               big.NewInt(0),
-		IstanbulBlock:                 big.NewInt(0),
-		MuirGlacierBlock:              big.NewInt(0),
-		BerlinBlock:                   big.NewInt(0),
-		LondonBlock:                   big.NewInt(0),
-		ArrowGlacierBlock:             big.NewInt(0),
-		GrayGlacierBlock:              big.NewInt(0),
-		MergeNetsplitBlock:            nil,
+		ChainID: big.NewInt(1337),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:      false,
+		HomesteadBlock:      big.NewInt(0),
+		DAOForkBlock:        nil,
+		DAOForkSupport:      false,
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		ArrowGlacierBlock:   big.NewInt(0),
+		GrayGlacierBlock:    big.NewInt(0),
+		MergeNetsplitBlock:  nil,
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		PrivateHardFork1Block: nil,
+		PrivateHardFork2Block: nil,
+		PrivateHardFork3Block: nil,
+		// ADDED by Jakub Pajek END (hard fork: list)
 		ShanghaiTime:                  nil,
 		CancunTime:                    nil,
 		PragueTime:                    nil,
@@ -253,52 +301,86 @@ var (
 	// AllCliqueProtocolChanges contains every protocol change (EIPs) introduced
 	// and accepted by the Ethereum core developers into the Clique consensus.
 	AllCliqueProtocolChanges = &ChainConfig{
-		ChainID:                       big.NewInt(1337),
-		HomesteadBlock:                big.NewInt(0),
-		DAOForkBlock:                  nil,
-		DAOForkSupport:                false,
-		EIP150Block:                   big.NewInt(0),
-		EIP155Block:                   big.NewInt(0),
-		EIP158Block:                   big.NewInt(0),
-		ByzantiumBlock:                big.NewInt(0),
-		ConstantinopleBlock:           big.NewInt(0),
-		PetersburgBlock:               big.NewInt(0),
-		IstanbulBlock:                 big.NewInt(0),
-		MuirGlacierBlock:              big.NewInt(0),
-		BerlinBlock:                   big.NewInt(0),
-		LondonBlock:                   big.NewInt(0),
-		ArrowGlacierBlock:             nil,
-		GrayGlacierBlock:              nil,
-		MergeNetsplitBlock:            nil,
+		ChainID: big.NewInt(1337),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:      true,
+		HomesteadBlock:      big.NewInt(0),
+		DAOForkBlock:        nil,
+		DAOForkSupport:      false,
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		ArrowGlacierBlock:   nil,
+		GrayGlacierBlock:    nil,
+		MergeNetsplitBlock:  nil,
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		PrivateHardFork1Block: big.NewInt(0),
+		PrivateHardFork2Block: big.NewInt(0),
+		PrivateHardFork3Block: big.NewInt(0),
+		// ADDED by Jakub Pajek END (hard fork: list)
 		ShanghaiTime:                  nil,
 		CancunTime:                    nil,
 		PragueTime:                    nil,
 		TerminalTotalDifficulty:       nil,
 		TerminalTotalDifficultyPassed: false,
 		Ethash:                        nil,
-		Clique:                        &CliqueConfig{Period: 0, Epoch: 30000},
+		// MODIFIED by Jakub Pajek (clique config: variable period)
+		//Clique: &CliqueConfig{Period: 0, Epoch: 30000},
+		Clique: []CliqueConfigEntry{
+			{
+				Period: 0,
+				// MODIFIED by Jakub Pajek (clique params)
+				Epoch: CliqueEpoch,
+				// ADDED by Jakub Pajek (clique config: block reward)
+				BlockReward: CliqueBlockReward,
+				// ADDED by Jakub Pajek (clique config: voting rule)
+				VotingRule: CliqueVotingRule,
+				// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+				VotingRulePrivHardFork2: CliqueVotingRule,
+				// ADDED by Jakub Pajek (clique config: min stall period)
+				MinStallPeriod: CliqueMinStallPeriod,
+				// ADDED by Jakub Pajek (clique config: min offline time)
+				MinOfflineTime: CliqueMinOfflineTime,
+				// ADDED by Jakub Pajek (clique config: min strike count)
+				MinStrikeCount: CliqueMinStrikeCount,
+			},
+		},
 	}
 
 	// TestChainConfig contains every protocol change (EIPs) introduced
 	// and accepted by the Ethereum core developers for testing proposes.
 	TestChainConfig = &ChainConfig{
-		ChainID:                       big.NewInt(1),
-		HomesteadBlock:                big.NewInt(0),
-		DAOForkBlock:                  nil,
-		DAOForkSupport:                false,
-		EIP150Block:                   big.NewInt(0),
-		EIP155Block:                   big.NewInt(0),
-		EIP158Block:                   big.NewInt(0),
-		ByzantiumBlock:                big.NewInt(0),
-		ConstantinopleBlock:           big.NewInt(0),
-		PetersburgBlock:               big.NewInt(0),
-		IstanbulBlock:                 big.NewInt(0),
-		MuirGlacierBlock:              big.NewInt(0),
-		BerlinBlock:                   big.NewInt(0),
-		LondonBlock:                   big.NewInt(0),
-		ArrowGlacierBlock:             big.NewInt(0),
-		GrayGlacierBlock:              big.NewInt(0),
-		MergeNetsplitBlock:            nil,
+		ChainID: big.NewInt(1),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:      false,
+		HomesteadBlock:      big.NewInt(0),
+		DAOForkBlock:        nil,
+		DAOForkSupport:      false,
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		ArrowGlacierBlock:   big.NewInt(0),
+		GrayGlacierBlock:    big.NewInt(0),
+		MergeNetsplitBlock:  nil,
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		PrivateHardFork1Block: nil,
+		PrivateHardFork2Block: nil,
+		PrivateHardFork3Block: nil,
+		// ADDED by Jakub Pajek END (hard fork: list)
 		ShanghaiTime:                  nil,
 		CancunTime:                    nil,
 		PragueTime:                    nil,
@@ -311,23 +393,30 @@ var (
 	// NonActivatedConfig defines the chain configuration without activating
 	// any protocol change (EIPs).
 	NonActivatedConfig = &ChainConfig{
-		ChainID:                       big.NewInt(1),
-		HomesteadBlock:                nil,
-		DAOForkBlock:                  nil,
-		DAOForkSupport:                false,
-		EIP150Block:                   nil,
-		EIP155Block:                   nil,
-		EIP158Block:                   nil,
-		ByzantiumBlock:                nil,
-		ConstantinopleBlock:           nil,
-		PetersburgBlock:               nil,
-		IstanbulBlock:                 nil,
-		MuirGlacierBlock:              nil,
-		BerlinBlock:                   nil,
-		LondonBlock:                   nil,
-		ArrowGlacierBlock:             nil,
-		GrayGlacierBlock:              nil,
-		MergeNetsplitBlock:            nil,
+		ChainID: big.NewInt(1),
+		// ADDED by Jakub Pajek (chain config: refundable fees)
+		RefundableFees:      false,
+		HomesteadBlock:      nil,
+		DAOForkBlock:        nil,
+		DAOForkSupport:      false,
+		EIP150Block:         nil,
+		EIP155Block:         nil,
+		EIP158Block:         nil,
+		ByzantiumBlock:      nil,
+		ConstantinopleBlock: nil,
+		PetersburgBlock:     nil,
+		IstanbulBlock:       nil,
+		MuirGlacierBlock:    nil,
+		BerlinBlock:         nil,
+		LondonBlock:         nil,
+		ArrowGlacierBlock:   nil,
+		GrayGlacierBlock:    nil,
+		MergeNetsplitBlock:  nil,
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		PrivateHardFork1Block: nil,
+		PrivateHardFork2Block: nil,
+		PrivateHardFork3Block: nil,
+		// ADDED by Jakub Pajek END (hard fork: list)
 		ShanghaiTime:                  nil,
 		CancunTime:                    nil,
 		PragueTime:                    nil,
@@ -345,6 +434,13 @@ var NetworkNames = map[string]string{
 	RinkebyChainConfig.ChainID.String(): "rinkeby",
 	GoerliChainConfig.ChainID.String():  "goerli",
 	SepoliaChainConfig.ChainID.String(): "sepolia",
+	// ADDED by Jakub Pajek BEG (network names)
+	"116111110106":   "TONE Chain Testnet",
+	"116111110101":   "TONE Chain Mainnet",
+	"10298105116":    "FreeBit Chain Mainnet",
+	"949394939493":   "Test Chain Testnet",
+	"10311497112101": "Grape Chain Mainnet",
+	// ADDED by Jakub Pajek END (network names)
 }
 
 // TrustedCheckpoint represents a set of post-processed trie roots (CHT and
@@ -403,6 +499,9 @@ type CheckpointOracleConfig struct {
 type ChainConfig struct {
 	ChainID *big.Int `json:"chainId"` // chainId identifies the current chain and is used for replay protection
 
+	// ADDED by Jakub Pajek (chain config: refundable fees)
+	RefundableFees bool `json:"refundableFees,omitempty"` // Should the transaction fees go to the sender instead of the miner
+
 	HomesteadBlock *big.Int `json:"homesteadBlock,omitempty"` // Homestead switch block (nil = no fork, 0 = already homestead)
 
 	DAOForkBlock   *big.Int `json:"daoForkBlock,omitempty"`   // TheDAO hard-fork switch block (nil = no fork)
@@ -424,6 +523,13 @@ type ChainConfig struct {
 	GrayGlacierBlock    *big.Int `json:"grayGlacierBlock,omitempty"`    // Eip-5133 (bomb delay) switch block (nil = no fork, 0 = already activated)
 	MergeNetsplitBlock  *big.Int `json:"mergeNetsplitBlock,omitempty"`  // Virtual fork after The Merge to use as a network splitter
 
+	// ADDED by Jakub Pajek BEG (hard fork: list)
+	// Private pre-merge hard forks
+	PrivateHardFork1Block *big.Int `json:"privateHardFork1Block,omitempty"` // Private hard fork #1 switch block (nil = no fork, 0 = already on HF1)
+	PrivateHardFork2Block *big.Int `json:"privateHardFork2Block,omitempty"` // Private hard fork #2 switch block (nil = no fork, 0 = already on HF2)
+	PrivateHardFork3Block *big.Int `json:"privateHardFork3Block,omitempty"` // Private hard fork #3 switch block (nil = no fork, 0 = already on HF3)
+	// ADDED by Jakub Pajek END (hard fork: list)
+
 	// Fork scheduling was switched from blocks to timestamps here
 
 	ShanghaiTime *uint64 `json:"shanghaiTime,omitempty"` // Shanghai switch time (nil = no fork, 0 = already on shanghai)
@@ -441,7 +547,9 @@ type ChainConfig struct {
 
 	// Various consensus engines
 	Ethash *EthashConfig `json:"ethash,omitempty"`
-	Clique *CliqueConfig `json:"clique,omitempty"`
+	// MODIFIED by Jakub Pajek (clique config: variable period)
+	//Clique *CliqueConfig `json:"clique,omitempty"`
+	Clique CliqueConfig `json:"clique,omitempty"`
 }
 
 // EthashConfig is the consensus engine configs for proof-of-work based sealing.
@@ -452,10 +560,50 @@ func (c *EthashConfig) String() string {
 	return "ethash"
 }
 
+// MODIFIED by Jakub Pajek (clique config: variable period)
 // CliqueConfig is the consensus engine configs for proof-of-authority based sealing.
-type CliqueConfig struct {
+// type CliqueConfig struct {
+type CliqueConfig []CliqueConfigEntry
+
+// ADDED by Jakub Pajek (clique config: variable period)
+// CliqueConfigEntry is a specific Clique PoA config for up to a given number of sealers.
+type CliqueConfigEntry struct {
+	// ADDED by Jakub Pajek (clique config: variable period)
+	MaxSealerCount int `json:"maxSealerCount"` // Maximum number of sealers up to which the config entry applies
+
 	Period uint64 `json:"period"` // Number of seconds between blocks to enforce
 	Epoch  uint64 `json:"epoch"`  // Epoch length to reset votes and checkpoint
+
+	// ADDED by Jakub Pajek (clique config: block reward)
+	BlockReward *big.Int `json:"blockReward"` // Block reward in wei for successfully mining a block
+
+	// ADDED by Jakub Pajek (clique config: voting rule)
+	// A voting rule, i.e. proposal approval rule during voting: 1 = Signle vote, 2 = Majority, 3 = One-third, 4 = One-fourth, etc.
+	// The value (after replacing 1 with MaxInt) is used as a denominator when calculating the effective vote threshold.
+	// Effective vote threshold: vote_threshold = voter_count / voting_rule
+	VotingRule int `json:"votingRule"`
+
+	// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
+	// A voting rule to be used post-PrivateHardFork2.
+	// The definition is the same as for the pre-PrivateHardFork2 voting rule.
+	VotingRulePrivHardFork2 int `json:"votingRulePrivHardFork2"`
+
+	// ADDED by Jakub Pajek (clique config: min stall period)
+	// Minimal time (given in multiples of the block period) that needs to pass between consecutive
+	// blocks in order for a voter node to be allowed to switch the network to the voter ring.
+	MinStallPeriod uint64 `json:"minStallPeriod"`
+
+	// ADDED by Jakub Pajek (clique config: min offline time)
+	// Minimal offline time above which inactive (offline) signers can be removed from the authorized signers.
+	// Effective allowed offline time: offline_time = MAX(min_offline_time, min_strike_count * block_period * signer_count)
+	// https://www.desmos.com/calculator/qa5ti8owpr
+	MinOfflineTime uint64 `json:"minOfflineTime"`
+
+	// ADDED by Jakub Pajek (clique config: min strike count)
+	// Minimal strike count above which inactive (offline) signers can be removed from the authorized signers.
+	// Effective allowed strike count: strike_threshold = MAX(min_strike_count, min_offline_time / block_period / signer_count)
+	// https://www.desmos.com/calculator/tfvkzctlf0
+	MinStrikeCount uint64 `json:"minStrikeCount"`
 }
 
 // String implements the stringer interface, returning the consensus engine details.
@@ -522,6 +670,20 @@ func (c *ChainConfig) Description() string {
 		banner += fmt.Sprintf(" - Gray Glacier:                #%-8v (https://github.com/ethereum/execution-specs/blob/master/network-upgrades/mainnet-upgrades/gray-glacier.md)\n", c.GrayGlacierBlock)
 	}
 	banner += "\n"
+
+	// ADDED by Jakub Pajek BEG (hard fork: list)
+	banner += "Private Pre-Merge hard forks (block based):\n"
+	if c.PrivateHardFork1Block != nil {
+		banner += fmt.Sprintf(" - Hard Fork 1:                 %-8v (https://github.com/fblch/Documentation/blob/main/NetworkUpgrades/Private_Hard_Fork_01.pdf)\n", c.PrivateHardFork1Block)
+	}
+	if c.PrivateHardFork2Block != nil {
+		banner += fmt.Sprintf(" - Hard Fork 2:                 %-8v (https://github.com/fblch/Documentation/blob/main/NetworkUpgrades/Private_Hard_Fork_02.pdf)\n", c.PrivateHardFork2Block)
+	}
+	if c.PrivateHardFork3Block != nil {
+		banner += fmt.Sprintf(" - Hard Fork 3:                 %-8v (https://github.com/fblch/Documentation/blob/main/NetworkUpgrades/Private_Hard_Fork_03.pdf)\n", c.PrivateHardFork3Block)
+	}
+	banner += "\n"
+	// ADDED by Jakub Pajek END (hard fork: list)
 
 	// Add a special section for the merge as it's non-obvious
 	if c.TerminalTotalDifficulty == nil {
@@ -624,6 +786,24 @@ func (c *ChainConfig) IsGrayGlacier(num *big.Int) bool {
 	return isBlockForked(c.GrayGlacierBlock, num)
 }
 
+// ADDED by Jakub Pajek (hard fork: HF1)
+// IsPrivateHardFork1 returns whether num is either equal to the HF1 fork block or greater.
+func (c *ChainConfig) IsPrivateHardFork1(num *big.Int) bool {
+	return isBlockForked(c.PrivateHardFork1Block, num)
+}
+
+// ADDED by Jakub Pajek (hard fork: HF2)
+// IsPrivateHardFork2 returns whether num is either equal to the HF2 fork block or greater.
+func (c *ChainConfig) IsPrivateHardFork2(num *big.Int) bool {
+	return isBlockForked(c.PrivateHardFork2Block, num)
+}
+
+// ADDED by Jakub Pajek (hard fork: HF3)
+// IsPrivateHardFork3 returns whether num is either equal to the HF3 fork block or greater.
+func (c *ChainConfig) IsPrivateHardFork3(num *big.Int) bool {
+	return isBlockForked(c.PrivateHardFork3Block, num)
+}
+
 // IsTerminalPoWBlock returns whether the given block is the last block of PoW stage.
 func (c *ChainConfig) IsTerminalPoWBlock(parentTotalDiff *big.Int, totalDiff *big.Int) bool {
 	if c.TerminalTotalDifficulty == nil {
@@ -680,8 +860,12 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		block     *big.Int // forks up to - and including the merge - were defined with block numbers
 		timestamp *uint64  // forks after the merge are scheduled using timestamps
 		optional  bool     // if true, the fork may be nil and next fork is still allowed
+		// ADDED by Jakub Pajek (hard fork: list)
+		privRequired bool // if false, the private fork may be nil and next private fork is still allowed
 	}
 	var lastFork fork
+	// ADDED by Jakub Pajek (hard fork: list)
+	var lastPrivRequiredFork fork
 	for _, cur := range []fork{
 		{name: "homesteadBlock", block: c.HomesteadBlock},
 		{name: "daoForkBlock", block: c.DAOForkBlock, optional: true},
@@ -697,6 +881,11 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "londonBlock", block: c.LondonBlock},
 		{name: "arrowGlacierBlock", block: c.ArrowGlacierBlock, optional: true},
 		{name: "grayGlacierBlock", block: c.GrayGlacierBlock, optional: true},
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		{name: "privateHardFork1Block", block: c.PrivateHardFork1Block, optional: true, privRequired: true},
+		{name: "privateHardFork2Block", block: c.PrivateHardFork2Block, optional: true, privRequired: true},
+		{name: "privateHardFork3Block", block: c.PrivateHardFork3Block, optional: true, privRequired: true},
+		// ADDED by Jakub Pajek END (hard fork: list)
 		{name: "mergeNetsplitBlock", block: c.MergeNetsplitBlock, optional: true},
 		{name: "shanghaiTime", timestamp: c.ShanghaiTime},
 		{name: "cancunTime", timestamp: c.CancunTime, optional: true},
@@ -735,6 +924,26 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		if !cur.optional || (cur.block != nil || cur.timestamp != nil) {
 			lastFork = cur
 		}
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		if lastPrivRequiredFork.name != "" {
+			switch {
+			// Non-optional private forks must all be present in the chain config up to the last defined private fork
+			case lastPrivRequiredFork.block == nil && lastPrivRequiredFork.timestamp == nil &&
+				cur.privRequired && (cur.block != nil || cur.timestamp != nil):
+				if cur.block != nil {
+					return fmt.Errorf("unsupported private fork ordering: %v not enabled, but %v enabled at block %v",
+						lastPrivRequiredFork.name, cur.name, cur.block)
+				} else {
+					return fmt.Errorf("unsupported private fork ordering: %v not enabled, but %v enabled at timestamp %v",
+						lastPrivRequiredFork.name, cur.name, cur.timestamp)
+				}
+			}
+		}
+		// If it was not required, then ignore it
+		if cur.privRequired {
+			lastPrivRequiredFork = cur
+		}
+		// ADDED by Jakub Pajek END (hard fork: list)
 	}
 	return nil
 }
@@ -792,6 +1001,17 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, headNumber *big.Int, 
 	if isForkBlockIncompatible(c.GrayGlacierBlock, newcfg.GrayGlacierBlock, headNumber) {
 		return newBlockCompatError("Gray Glacier fork block", c.GrayGlacierBlock, newcfg.GrayGlacierBlock)
 	}
+	// ADDED by Jakub Pajek BEG (hard fork: list)
+	if isForkBlockIncompatible(c.PrivateHardFork1Block, newcfg.PrivateHardFork1Block, headNumber) {
+		return newBlockCompatError("Private HF1 fork block", c.PrivateHardFork1Block, newcfg.PrivateHardFork1Block)
+	}
+	if isForkBlockIncompatible(c.PrivateHardFork2Block, newcfg.PrivateHardFork2Block, headNumber) {
+		return newBlockCompatError("Private HF2 fork block", c.PrivateHardFork2Block, newcfg.PrivateHardFork2Block)
+	}
+	if isForkBlockIncompatible(c.PrivateHardFork3Block, newcfg.PrivateHardFork3Block, headNumber) {
+		return newBlockCompatError("Private HF3 fork block", c.PrivateHardFork3Block, newcfg.PrivateHardFork3Block)
+	}
+	// ADDED by Jakub Pajek END (hard fork: list)
 	if isForkBlockIncompatible(c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock, headNumber) {
 		return newBlockCompatError("Merge netsplit fork block", c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock)
 	}
@@ -948,7 +1168,9 @@ type Rules struct {
 	IsHomestead, IsEIP150, IsEIP155, IsEIP158               bool
 	IsByzantium, IsConstantinople, IsPetersburg, IsIstanbul bool
 	IsBerlin, IsLondon                                      bool
-	IsMerge, IsShanghai, IsCancun, IsPrague                 bool
+	// ADDED by Jakub Pajek (hard fork: list)
+	IsPrivateHardFork1, IsPrivateHardFork2, IsPrivateHardFork3 bool
+	IsMerge, IsShanghai, IsCancun, IsPrague                    bool
 }
 
 // Rules ensures c's ChainID is not nil.
@@ -969,9 +1191,14 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		IsIstanbul:       c.IsIstanbul(num),
 		IsBerlin:         c.IsBerlin(num),
 		IsLondon:         c.IsLondon(num),
-		IsMerge:          isMerge,
-		IsShanghai:       c.IsShanghai(timestamp),
-		IsCancun:         c.IsCancun(timestamp),
-		IsPrague:         c.IsPrague(timestamp),
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		IsPrivateHardFork1: c.IsPrivateHardFork1(num),
+		IsPrivateHardFork2: c.IsPrivateHardFork2(num),
+		IsPrivateHardFork3: c.IsPrivateHardFork3(num),
+		// ADDED by Jakub Pajek END (hard fork: list)
+		IsMerge:    isMerge,
+		IsShanghai: c.IsShanghai(timestamp),
+		IsCancun:   c.IsCancun(timestamp),
+		IsPrague:   c.IsPrague(timestamp),
 	}
 }

@@ -21,7 +21,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -373,6 +372,27 @@ var (
 		Category: flags.EthashCategory,
 	}
 
+	// ADDED by Jakub Pajek BEG (clique options config)
+	// Clique settings
+	CliqueVoterFlag = &cli.BoolFlag{
+		Name:     "clique.voter",
+		Usage:    "Enable voter mode (required for voter nodes)",
+		Category: flags.CliqueCategory,
+	}
+	CliqueSnapshotCacheSizeFlag = &cli.IntFlag{
+		Name:     "clique.cache.size",
+		Usage:    "Maximal size of memory in megabytes allowed for clique snapshot caching (default = 1024)",
+		Value:    ethconfig.Defaults.Clique.SnapshotCacheSize,
+		Category: flags.CliqueCategory,
+	}
+	CliqueSnapshotCacheCountFlag = &cli.IntFlag{
+		Name:     "clique.cache.count",
+		Usage:    "Maximal number of recent snapshots to keep in clique snapshot cache (default = 128)",
+		Value:    ethconfig.Defaults.Clique.SnapshotCacheCount,
+		Category: flags.CliqueCategory,
+	}
+	// ADDED by Jakub Pajek END (clique options config)
+
 	// Transaction pool settings
 	TxPoolLocalsFlag = &cli.StringFlag{
 		Name:     "txpool.locals",
@@ -539,13 +559,19 @@ var (
 		Category: flags.MinerCategory,
 	}
 	MinerEtherbaseFlag = &cli.StringFlag{
-		Name:     "miner.etherbase",
-		Usage:    "0x prefixed public address for block mining rewards",
+		Name: "miner.etherbase",
+		// MODIFIED by Jakub Pajek BEG (revert require explicit etherbase address)
+		//Usage:    "0x prefixed public address for block mining rewards",
+		Usage: "Public address for block mining rewards (default = first account)",
+		Value: "0",
+		// MODIFIED by Jakub Pajek END (revert require explicit etherbase address)
 		Category: flags.MinerCategory,
 	}
 	MinerExtraDataFlag = &cli.StringFlag{
-		Name:     "miner.extradata",
-		Usage:    "Block extra data set by the miner (default = client version)",
+		Name: "miner.extradata",
+		// MODIFIED by Jakub Pajek (zero size extra)
+		//Usage:    "Block extra data set by the miner (default = client version)",
+		Usage:    "NOT SUPPORTED! Block extra data set by the miner (default = client version)",
 		Category: flags.MinerCategory,
 	}
 	MinerRecommitIntervalFlag = &cli.DurationFlag{
@@ -1347,6 +1373,8 @@ func MakeAddress(ks *keystore.KeyStore, account string) (accounts.Account, error
 	return accs[index], nil
 }
 
+// MODIFIED by Jakub Pajek BEG (revert require explicit etherbase address)
+/*
 // setEtherbase retrieves the etherbase from the directly specified command line flags.
 func setEtherbase(ctx *cli.Context, cfg *ethconfig.Config) {
 	if !ctx.IsSet(MinerEtherbaseFlag.Name) {
@@ -1363,6 +1391,31 @@ func setEtherbase(ctx *cli.Context, cfg *ethconfig.Config) {
 	}
 	cfg.Miner.Etherbase = common.BytesToAddress(b)
 }
+*/
+
+// setEtherbase retrieves the etherbase either from the directly specified
+// command line flags or from the keystore if CLI indexed.
+func setEtherbase(ctx *cli.Context, ks *keystore.KeyStore, cfg *ethconfig.Config) {
+	// Extract the current etherbase
+	var etherbase string
+	if ctx.IsSet(MinerEtherbaseFlag.Name) {
+		etherbase = ctx.String(MinerEtherbaseFlag.Name)
+	}
+	// Convert the etherbase into an address and configure it
+	if etherbase != "" {
+		if ks != nil {
+			account, err := MakeAddress(ks, etherbase)
+			if err != nil {
+				Fatalf("Invalid miner etherbase: %v", err)
+			}
+			cfg.Miner.Etherbase = account.Address
+		} else {
+			Fatalf("No etherbase configured")
+		}
+	}
+}
+
+// MODIFIED by Jakub Pajek END (revert require explicit etherbase address)
 
 // MakePasswordList reads password lines from the file specified by the global --password flag.
 func MakePasswordList(ctx *cli.Context) []string {
@@ -1631,13 +1684,32 @@ func setEthash(ctx *cli.Context, cfg *ethconfig.Config) {
 	}
 }
 
+// ADDED by Jakub Pajek (clique options config)
+func setClique(ctx *cli.Context, cfg *ethconfig.Config) {
+	if ctx.IsSet(CliqueVoterFlag.Name) {
+		cfg.Clique.VoterMode = ctx.Bool(CliqueVoterFlag.Name)
+		// Voter mode only makes sense if mining is enabled
+		if cfg.Clique.VoterMode && !ctx.Bool(MiningEnabledFlag.Name) {
+			Fatalf("Voter mode requires mining to be enabled")
+		}
+	}
+	if ctx.IsSet(CliqueSnapshotCacheSizeFlag.Name) {
+		cfg.Clique.SnapshotCacheSize = ctx.Int(CliqueSnapshotCacheSizeFlag.Name)
+	}
+	if ctx.IsSet(CliqueSnapshotCacheCountFlag.Name) {
+		cfg.Clique.SnapshotCacheCount = ctx.Int(CliqueSnapshotCacheCountFlag.Name)
+	}
+}
+
 func setMiner(ctx *cli.Context, cfg *miner.Config) {
 	if ctx.IsSet(MinerNotifyFlag.Name) {
 		cfg.Notify = strings.Split(ctx.String(MinerNotifyFlag.Name), ",")
 	}
 	cfg.NotifyFull = ctx.Bool(MinerNotifyFullFlag.Name)
 	if ctx.IsSet(MinerExtraDataFlag.Name) {
-		cfg.ExtraData = []byte(ctx.String(MinerExtraDataFlag.Name))
+		// MODIFIED by Jakub Pajek (zero size extra)
+		//cfg.ExtraData = []byte(ctx.String(MinerExtraDataFlag.Name))
+		log.Warn("Setting block extra data is NOT SUPPORTED! Ignoring...")
 	}
 	if ctx.IsSet(MinerGasLimitFlag.Name) {
 		cfg.GasCeil = ctx.Uint64(MinerGasLimitFlag.Name)
@@ -1738,10 +1810,19 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	if ctx.IsSet(LightServeFlag.Name) && ctx.Uint64(TxLookupLimitFlag.Name) != 0 {
 		log.Warn("LES server cannot serve old transaction status and cannot connect below les/4 protocol version if transaction lookup index is limited")
 	}
-	setEtherbase(ctx, cfg)
+	// MODIFIED by Jakub Pajek BEG (revert require explicit etherbase address)
+	//setEtherbase(ctx, cfg)
+	var ks *keystore.KeyStore
+	if keystores := stack.AccountManager().Backends(keystore.KeyStoreType); len(keystores) > 0 {
+		ks = keystores[0].(*keystore.KeyStore)
+	}
+	setEtherbase(ctx, ks, cfg)
+	// MODIFIED by Jakub Pajek END (revert require explicit etherbase address)
 	setGPO(ctx, &cfg.GPO, ctx.String(SyncModeFlag.Name) == "light")
 	setTxPool(ctx, &cfg.TxPool)
 	setEthash(ctx, cfg)
+	// ADDED by Jakub Pajek (clique options config)
+	setClique(ctx, cfg)
 	setMiner(ctx, &cfg.Miner)
 	setRequiredBlocks(ctx, cfg)
 	setLes(ctx, cfg)
@@ -1912,16 +1993,20 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 			passphrase = list[0]
 		}
 
-		// Unlock the developer account by local keystore.
-		var ks *keystore.KeyStore
-		if keystores := stack.AccountManager().Backends(keystore.KeyStoreType); len(keystores) > 0 {
-			ks = keystores[0].(*keystore.KeyStore)
-		}
-		if ks == nil {
-			Fatalf("Keystore is not available")
-		}
+		// COMMENTED by Jakub Pajek (revert require explicit etherbase address)
+		/*
+			// Unlock the developer account by local keystore.
+			var ks *keystore.KeyStore
+			if keystores := stack.AccountManager().Backends(keystore.KeyStoreType); len(keystores) > 0 {
+				ks = keystores[0].(*keystore.KeyStore)
+			}
+			if ks == nil {
+				Fatalf("Keystore is not available")
+			}
 
-		// Figure out the dev account address.
+			// Figure out the dev account address.
+		*/
+
 		// setEtherbase has been called above, configuring the miner address from command line flags.
 		if cfg.Miner.Etherbase != (common.Address{}) {
 			developer = accounts.Account{Address: cfg.Miner.Etherbase}
@@ -1933,9 +2018,12 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 				Fatalf("Failed to create developer account: %v", err)
 			}
 		}
-		// Make sure the address is configured as fee recipient, otherwise
-		// the miner will fail to start.
-		cfg.Miner.Etherbase = developer.Address
+		// COMMENTED by Jakub Pajek (revert require explicit etherbase address)
+		/*
+			// Make sure the address is configured as fee recipient, otherwise
+			// the miner will fail to start.
+			cfg.Miner.Etherbase = developer.Address
+		*/
 
 		if err := ks.Unlock(developer, passphrase); err != nil {
 			Fatalf("Failed to unlock developer account: %v", err)
@@ -2230,11 +2318,22 @@ func MakeChain(ctx *cli.Context, stack *node.Node, readonly bool) (*core.BlockCh
 	if err != nil {
 		Fatalf("%v", err)
 	}
+	// ADDED by Jakub Pajek BEG (clique options config)
+	cliqueOptions := ethconfig.Defaults.Clique
+	if ctx.IsSet(CliqueSnapshotCacheSizeFlag.Name) {
+		cliqueOptions.SnapshotCacheSize = ctx.Int(CliqueSnapshotCacheSizeFlag.Name)
+	}
+	if ctx.IsSet(CliqueSnapshotCacheCountFlag.Name) {
+		cliqueOptions.SnapshotCacheCount = ctx.Int(CliqueSnapshotCacheCountFlag.Name)
+	}
+	// ADDED by Jakub Pajek BEG (clique options config)
 	ethashConfig := ethconfig.Defaults.Ethash
 	if ctx.Bool(FakePoWFlag.Name) {
 		ethashConfig.PowMode = ethash.ModeFake
 	}
-	engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, nil, false, chainDb)
+	// MODIFIED by Jakub Pajek (clique options config)
+	//engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, nil, false, chainDb)
+	engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, &cliqueOptions, nil, false, chainDb)
 	if gcmode := ctx.String(GCModeFlag.Name); gcmode != "full" && gcmode != "archive" {
 		Fatalf("--%s must be either 'full' or 'archive'", GCModeFlag.Name)
 	}
@@ -2268,7 +2367,9 @@ func MakeChain(ctx *cli.Context, stack *node.Node, readonly bool) (*core.BlockCh
 	vmcfg := vm.Config{EnablePreimageRecording: ctx.Bool(VMEnableDebugFlag.Name)}
 
 	// Disable transaction indexing/unindexing by default.
-	chain, err := core.NewBlockChain(chainDb, cache, gspec, nil, engine, vmcfg, nil, nil)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//chain, err := core.NewBlockChain(chainDb, cache, gspec, nil, engine, vmcfg, nil, nil)
+	chain, err := core.NewBlockChain(chainDb, cache, gspec, nil, engine, vmcfg, nil, nil, nil)
 	if err != nil {
 		Fatalf("Can't create BlockChain: %v", err)
 	}

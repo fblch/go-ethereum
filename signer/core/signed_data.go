@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/clique"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 )
@@ -145,7 +146,9 @@ func (api *SignerAPI) determineSignatureFormat(ctx context.Context, contentType 
 			return nil, useEthereumV, err
 		}
 		// Add space in the extradata to put the signature
-		newExtra := make([]byte, len(header.Extra)+65)
+		// MODIFIED by Jakub Pajek (clique params)
+		//newExtra := make([]byte, len(header.Extra)+65)
+		newExtra := make([]byte, len(header.Extra)+params.CliqueExtraSeal)
 		copy(newExtra, header.Extra)
 		header.Extra = newExtra
 
@@ -161,6 +164,7 @@ func (api *SignerAPI) determineSignatureFormat(ctx context.Context, contentType 
 				Value: fmt.Sprintf("clique header %d [%#x]", header.Number, header.Hash()),
 			},
 		}
+		// MEMO by Jakub Pajek (clique special case)
 		// Clique uses V on the form 0 or 1
 		useEthereumV = false
 		req = &SignDataRequest{ContentType: mediaType, Rawdata: cliqueRlp, Messages: messages, Hash: sighash}
@@ -210,8 +214,12 @@ func SignTextValidator(validatorData apitypes.ValidatorData) (hexutil.Bytes, str
 // in clique.go panics if this is the case, thus it's been reimplemented here to avoid the panic
 // and simply return an error instead
 func cliqueHeaderHashAndRlp(header *types.Header) (hash, rlp []byte, err error) {
-	if len(header.Extra) < 65 {
-		err = fmt.Errorf("clique header extradata too short, %d < 65", len(header.Extra))
+	// MODIFIED by Jakub Pajek (clique params)
+	//if len(header.Extra) < 65 {
+	if len(header.Extra) < params.CliqueExtraSeal {
+		// MODIFIED by Jakub Pajek (clique params)
+		//err = fmt.Errorf("clique header extradata too short, %d < 65", len(header.Extra))
+		err = fmt.Errorf("clique header extradata too short, %d < %d", len(header.Extra), params.CliqueExtraSeal)
 		return
 	}
 	rlp = clique.CliqueRLP(header)

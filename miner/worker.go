@@ -272,18 +272,22 @@ type worker struct {
 
 func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus.Engine, eth Backend, mux *event.TypeMux, isLocalBlock func(header *types.Header) bool, init bool) *worker {
 	worker := &worker{
-		config:             config,
-		chainConfig:        chainConfig,
-		engine:             engine,
-		eth:                eth,
-		chain:              eth.BlockChain(),
-		mux:                mux,
-		isLocalBlock:       isLocalBlock,
-		localUncles:        make(map[common.Hash]*types.Block),
-		remoteUncles:       make(map[common.Hash]*types.Block),
-		unconfirmed:        newUnconfirmedBlocks(eth.BlockChain(), sealingLogAtDepth),
-		coinbase:           config.Etherbase,
-		extra:              config.ExtraData,
+		config:       config,
+		chainConfig:  chainConfig,
+		engine:       engine,
+		eth:          eth,
+		chain:        eth.BlockChain(),
+		mux:          mux,
+		isLocalBlock: isLocalBlock,
+		localUncles:  make(map[common.Hash]*types.Block),
+		remoteUncles: make(map[common.Hash]*types.Block),
+		// MODIFIED by Jakub Pajek (subscribe canonical/lost blocks)
+		//unconfirmed:  newUnconfirmedBlocks(eth.BlockChain(), sealingLogAtDepth),
+		unconfirmed: newUnconfirmedBlocks(eth.BlockChain(), sealingLogAtDepth, eth.BlockChain().CanoFeed(), eth.BlockChain().LostFeed()),
+		// COMMENTED by Jakub Pajek BEG (revert require explicit etherbase address)
+		//coinbase:           config.Etherbase,
+		//extra:              config.ExtraData,
+		// COMMENTED by Jakub Pajek END (revert require explicit etherbase address)
 		pendingTasks:       make(map[common.Hash]*task),
 		txsCh:              make(chan core.NewTxsEvent, txChanSize),
 		chainHeadCh:        make(chan core.ChainHeadEvent, chainHeadChanSize),
@@ -342,12 +346,15 @@ func (w *worker) setEtherbase(addr common.Address) {
 	w.coinbase = addr
 }
 
+// COMMENTED by Jakub Pajek (revert require explicit etherbase address)
+/*
 // etherbase retrieves the configured etherbase address.
 func (w *worker) etherbase() common.Address {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.coinbase
 }
+*/
 
 func (w *worker) setGasCeil(ceil uint64) {
 	w.mu.Lock()
@@ -504,16 +511,58 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			commit(false, commitInterruptNewHead)
 
 		case <-timer.C:
+			// MEMO by Jakub Pajek (clique special case)
 			// If sealing is running resubmit a new work cycle periodically to pull in
 			// higher priced transactions. Disable this overhead for pending blocks.
-			if w.isRunning() && (w.chainConfig.Clique == nil || w.chainConfig.Clique.Period > 0) {
-				// Short circuit if no new transaction arrives.
-				if w.newTxs.Load() == 0 {
-					timer.Reset(recommit)
-					continue
+			// MODIFIED by Jakub Pajek BEG (clique voter ring)
+			// MODIFIED by Jakub Pajek BEG (clique config: variable period)
+			/*
+				if w.isRunning() && (w.chainConfig.Clique == nil || w.chainConfig.Clique.Period > 0) {
+					// Short circuit if no new transaction arrives.
+					if w.newTxs.Load() == 0 {
+						timer.Reset(recommit)
+						continue
+					}
+					commit(true, commitInterruptResubmit)
 				}
-				commit(true, commitInterruptResubmit)
+			*/
+			if w.isRunning() {
+				var cliqueCfg *params.CliqueConfigEntry
+				var headTime uint64
+				if poa := w.poaEngine(); poa != nil {
+					headBlock := w.chain.CurrentBlock()
+					snap, err := poa.Snapshot(w.chain, headBlock.Number.Uint64(), headBlock.Hash(), nil)
+					if err != nil {
+						log.Error("Failed to get clique shapshot", "number", headBlock.Number.Uint64(), "hash", headBlock.Hash(), "err", err)
+						continue
+					}
+					cliqueCfg = snap.CurrentConfig()
+					headTime = headBlock.Time
+				}
+				if cliqueCfg == nil || cliqueCfg.Period > 0 {
+					// Check if enough stall occured to switch to the voter ring.
+					// (If we are here and clique is used, clique period is always greater than zero)
+					networkStalled := cliqueCfg != nil && headTime+cliqueCfg.MinStallPeriod*cliqueCfg.Period <= uint64(time.Now().Unix())
+					// Short circuit if no new transaction arrives.
+					// Do not short circut if enough stall occured to switch to the voter ring.
+					if w.newTxs.Load() == 0 && !networkStalled {
+						timer.Reset(recommit)
+						continue
+					}
+					commit(true, commitInterruptResubmit)
+					// If enough stall occured to switch to the voter ring, notify resubmit loop to increase resubmitting
+					// interval in order to give voters enough time to broadcast their offset-delayed blocks.
+					// (Disable this logic if resubmitHook is set in order not to break the TestAdjustIntervalClique test)
+					if networkStalled && w.resubmitHook == nil {
+						w.resubmitAdjustCh <- &intervalAdjust{
+							ratio: 0.1,
+							inc:   true,
+						}
+					}
+				}
 			}
+			// MODIFIED by Jakub Pajek END (clique config: variable period)
+			// MODIFIED by Jakub Pajek END (clique voter ring)
 
 		case interval := <-w.resubmitIntervalCh:
 			// Adjust resubmit interval explicitly by user.
@@ -643,12 +692,26 @@ func (w *worker) mainLoop() {
 					w.updateSnapshot(w.current)
 				}
 			} else {
+				// MEMO by Jakub Pajek (clique special case)
 				// Special case, if the consensus engine is 0 period clique(dev mode),
 				// submit sealing work here since all empty submission will be rejected
 				// by clique. Of course the advance sealing(empty submission) is disabled.
-				if w.chainConfig.Clique != nil && w.chainConfig.Clique.Period == 0 {
-					w.commitWork(nil, true, time.Now().Unix())
+				// MODIFIED by Jakub Pajek BEG (clique config: variable period)
+				/*
+					if w.chainConfig.Clique != nil && w.chainConfig.Clique.Period == 0 {
+						w.commitWork(nil, true, time.Now().Unix())
+					}
+				*/
+				if poa := w.poaEngine(); poa != nil {
+					chainHead := w.chain.CurrentBlock()
+					snap, err := poa.Snapshot(w.chain, chainHead.Number.Uint64(), chainHead.Hash(), nil)
+					if err != nil {
+						log.Error("Failed to get clique shapshot", "number", chainHead.Number.Uint64(), "hash", chainHead.Hash(), "err", err)
+					} else if snap.CurrentConfig().Period == 0 {
+						w.commitWork(nil, true, time.Now().Unix())
+					}
 				}
+				// MODIFIED by Jakub Pajek END (clique config: variable period)
 			}
 			w.newTxs.Add(int32(len(ev.Txs)))
 
@@ -663,6 +726,21 @@ func (w *worker) mainLoop() {
 			return
 		}
 	}
+}
+
+// ADDED by Jakub Pajek (clique config: variable period)
+// poaEngine returns the PoA consensus engine, or nil if PoW or PoS is being used.
+func (w *worker) poaEngine() consensus.PoA {
+	if w.chainConfig.Clique != nil {
+		if pos, ok := w.engine.(consensus.PoS); ok {
+			if poa, ok := pos.EthOneEngine().(consensus.PoA); ok {
+				return poa
+			}
+		} else if poa, ok := w.engine.(consensus.PoA); ok {
+			return poa
+		}
+	}
+	return nil
 }
 
 // taskLoop is a standalone goroutine to fetch sealing task from the generator and
@@ -1020,6 +1098,7 @@ func (w *worker) prepareWork(genParams *generateParams) (*environment, error) {
 		log.Error("Failed to prepare header for sealing", "err", err)
 		return nil, err
 	}
+	// MEMO by Jakub Pajek (clique special case)
 	// Could potentially happen if starting to mine in an odd state.
 	// Note genParams.coinbase can be different with header.Coinbase
 	// since clique algorithm can modify the coinbase field in header.
@@ -1098,7 +1177,9 @@ func (w *worker) generateWork(params *generateParams) (*types.Block, *big.Int, e
 			log.Warn("Block building is interrupted", "allowance", common.PrettyDuration(w.newpayloadTimeout))
 		}
 	}
-	block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, work.unclelist(), work.receipts, params.withdrawals)
+	// MODIFIED by Jakub Pajek (clique static block rewards)
+	//block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, work.unclelist(), work.receipts, params.withdrawals)
+	block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, work.unclelist(), work.receipts, params.withdrawals, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1113,11 +1194,20 @@ func (w *worker) commitWork(interrupt *atomic.Int32, noempty bool, timestamp int
 	// Set the coinbase if the worker is running or it's required
 	var coinbase common.Address
 	if w.isRunning() {
-		coinbase = w.etherbase()
-		if coinbase == (common.Address{}) {
+		// MODIFIED by Jakub Pajek BEG (revert require explicit etherbase address)
+		/*
+			coinbase = w.etherbase()
+			if coinbase == (common.Address{}) {
+				log.Error("Refusing to mine without etherbase")
+				return
+			}
+		*/
+		if w.coinbase == (common.Address{}) {
 			log.Error("Refusing to mine without etherbase")
 			return
 		}
+		coinbase = w.coinbase // Use the preset address as the fee recipient
+		// MODIFIED by Jakub Pajek END (revert require explicit etherbase address)
 	}
 	work, err := w.prepareWork(&generateParams{
 		timestamp: uint64(timestamp),
@@ -1184,7 +1274,9 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		// https://github.com/ethereum/go-ethereum/issues/24299
 		env := env.copy()
 		// Withdrawals are set to nil here, because this is only called in PoW.
-		block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, env.unclelist(), env.receipts, nil)
+		// MODIFIED by Jakub Pajek (clique static block rewards)
+		//block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, env.unclelist(), env.receipts, nil)
+		block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, env.unclelist(), env.receipts, nil, false)
 		if err != nil {
 			return err
 		}
