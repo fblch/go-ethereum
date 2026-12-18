@@ -151,6 +151,10 @@ type NodeConfig struct {
 	NoDiscovery bool
 
 	// ADDED by Jakub Pajek
+	// DiscoveryV4 specifies whether V4 discovery should be started.
+	DiscoveryV4 bool
+
+	// ADDED by Jakub Pajek
 	// DiscoveryV5 specifies whether the new topic-discovery based V5 discovery
 	// protocol should be started or not.
 	DiscoveryV5 bool
@@ -173,9 +177,9 @@ type NodeConfig struct {
 	MinerRecommit int64
 
 	// ADDED by Jakub Pajek
+	// MODIFIED by Jakub Pajek (zero size extra)
 	// MinerExtraData sets block extra data set by the miner (default = client version).
 	// Maximum size is 32 bytes.
-	// MODIFIED by Jakub Pajek (zero size extra)
 	//MinerExtraData string
 
 	// ADDED by Jakub Pajek
@@ -206,7 +210,8 @@ var defaultNodeConfig = &NodeConfig{
 	TxLookupLimit:          int64(ethconfig.Defaults.TxLookupLimit),
 	ListenAddr:             ":0",
 	NAT:                    "any",
-	NoDiscovery:            true,
+	NoDiscovery:            false,
+	DiscoveryV4:            false,
 	DiscoveryV5:            true,
 	UseLightweightKDF:      false,
 	MinerGasLimit:          int64(ethconfig.Defaults.Miner.GasCeil),
@@ -302,6 +307,12 @@ func NewNode(datadir string, config *NodeConfig) (stack *Node, _ error) {
 	if config.NAT == "" {
 		config.NAT = defaultNodeConfig.NAT
 	}
+	if config.NoDiscovery && config.DiscoveryV4 {
+		return nil, errors.New("invalid config: NoDiscovery and DiscoveryV4 can not be set at the same time")
+	}
+	if config.NoDiscovery && config.DiscoveryV5 {
+		return nil, errors.New("invalid config: NoDiscovery and DiscoveryV5 can not be set at the same time")
+	}
 	if config.MinerGasLimit < 0 {
 		return nil, errors.New("invalid config: MinerGasLimit is negative")
 	} else if config.MinerGasLimit == 0 {
@@ -355,6 +366,7 @@ func NewNode(datadir string, config *NodeConfig) (stack *Node, _ error) {
 			ListenAddr:     config.ListenAddr,
 			NAT:            natif,
 			NoDiscovery:    config.NoDiscovery,
+			DiscoveryV4:    config.DiscoveryV4,
 			DiscoveryV5:    config.DiscoveryV5,
 			BootstrapNodes: config.BootstrapNodes.nodes,
 			// MODIFIED by Jakub Pajek END
@@ -391,13 +403,6 @@ func NewNode(datadir string, config *NodeConfig) (stack *Node, _ error) {
 			genesis.Config = params.SepoliaChainConfig
 			if config.EthereumNetworkID == 1 {
 				config.EthereumNetworkID = 11155111
-			}
-		}
-		// If we have the Rinkeby testnet, hard code the chain configs too
-		if config.EthereumGenesis == RinkebyGenesis() {
-			genesis.Config = params.RinkebyChainConfig
-			if config.EthereumNetworkID == 1 {
-				config.EthereumNetworkID = 4
 			}
 		}
 		// If we have the Goerli testnet, hard code the chain configs too
@@ -540,8 +545,7 @@ func (n *Node) StartSealer(passphrase string) error {
 		return err
 	}
 	// Start mining
-	threads := 0
-	if err := n.eth.StartMining(threads); err != nil {
+	if err := n.eth.StartMining(); err != nil {
 		log.Error("Failed to start mining", "err", err)
 		n.node.Close()
 		return err
@@ -643,10 +647,7 @@ func (n *Node) StartSealer(passphrase string) error {
 
 // GetEthereumClient retrieves a client to access the Ethereum subsystem.
 func (n *Node) GetEthereumClient() (client *EthereumClient, _ error) {
-	rpc, err := n.node.Attach()
-	if err != nil {
-		return nil, err
-	}
+	rpc := n.node.Attach()
 	return &EthereumClient{ethclient.NewClient(rpc)}, nil
 }
 

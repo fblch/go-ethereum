@@ -125,8 +125,12 @@ func (t *BlockTest) Run(snapshotter bool, tracer vm.EVMLogger) error {
 		cache.SnapshotWait = true
 	}
 	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
-	//chain, err := core.NewBlockChain(db, cache, gspec, nil, engine, vm.Config{}, nil, nil)
-	chain, err := core.NewBlockChain(db, cache, gspec, nil, engine, vm.Config{}, nil, nil, nil)
+	//chain, err := core.NewBlockChain(db, cache, gspec, nil, engine, vm.Config{
+	//	Tracer: tracer,
+	//}, nil, nil)
+	chain, err := core.NewBlockChain(db, cache, gspec, nil, engine, vm.Config{
+		Tracer: tracer,
+	}, nil, nil, nil)
 	if err != nil {
 		return err
 	}

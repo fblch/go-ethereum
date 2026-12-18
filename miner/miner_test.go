@@ -32,7 +32,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/downloader"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
@@ -285,15 +284,23 @@ func waitForMiningState(t *testing.T, m *Miner, mining bool) {
 
 func minerTestGenesisBlock(period uint64, gasLimit uint64, faucet common.Address) *core.Genesis {
 	config := *params.AllCliqueProtocolChanges
-	config.Clique = &params.CliqueConfig{
-		Period: period,
-		Epoch:  config.Clique.Epoch,
-	}
+	// MODIFIED by Jakub Pajek BEG (clique config: variable period)
+	/*
+		config.Clique = &params.CliqueConfig{
+			Period: period,
+			Epoch:  config.Clique.Epoch,
+		}
+	*/
+	config.Clique = append(params.CliqueConfig(nil), config.Clique...)
+	config.Clique[0].Period = period
+	// MODIFIED by Jakub Pajek END (clique config: variable period)
 
 	// Assemble and return the genesis with the precompiles and faucet pre-funded
 	return &core.Genesis{
-		Config:     &config,
-		ExtraData:  append(append(make([]byte, 32), faucet[:]...), make([]byte, crypto.SignatureLength)...),
+		Config: &config,
+		// MODIFIED by Jakub Pajek (clique permissions)
+		//ExtraData:  append(append(make([]byte, 32), faucet[:]...), make([]byte, crypto.SignatureLength)...),
+		ExtraData:  append(append(append(make([]byte, params.CliqueExtraVanity), faucet[:]...), params.CliqueExtraVoterMarker), make([]byte, params.CliqueExtraSeal)...),
 		GasLimit:   gasLimit,
 		BaseFee:    big.NewInt(params.InitialBaseFee),
 		Difficulty: big.NewInt(1),

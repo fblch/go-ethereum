@@ -27,7 +27,7 @@ android:
 ios:
 	$(GORUN) build/ci.go xcode --local
 	@echo "Done building."
-	@echo "Import \"$(GOBIN)/Geth.framework\" to use the library."
+	@echo "Import \"$(GOBIN)/Geth.xcframework\" to use the library."
 # ADDED by Jakub Pajek END (revert mobile nuke)
 
 test: all

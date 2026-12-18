@@ -24,7 +24,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -268,13 +268,6 @@ func (s *Snapshot) DecodeRLP(stream *rlp.Stream) error {
 	}
 	return nil
 }
-
-// addressesAscending implements the sort interface to allow sorting a list of addresses
-type addressesAscending []common.Address
-
-func (s addressesAscending) Len() int           { return len(s) }
-func (s addressesAscending) Less(i, j int) bool { return bytes.Compare(s[i][:], s[j][:]) < 0 }
-func (s addressesAscending) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
 
 // newGenesisSnapshot creates a new snapshot with the specified startup parameters. This
 // method does not initialize the signers most recently signed blocks (nor other custom
@@ -830,7 +823,7 @@ func (s *Snapshot) voters() []common.Address {
 	for vtr := range s.Voters {
 		vtrs = append(vtrs, vtr)
 	}
-	sort.Sort(addressesAscending(vtrs))
+	slices.SortFunc(vtrs, common.Address.Cmp)
 	return vtrs
 }
 
@@ -842,7 +835,7 @@ func (s *Snapshot) signers() []common.Address {
 	for sig := range s.Signers {
 		sigs = append(sigs, sig)
 	}
-	sort.Sort(addressesAscending(sigs))
+	slices.SortFunc(sigs, common.Address.Cmp)
 	return sigs
 }
 

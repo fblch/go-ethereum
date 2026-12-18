@@ -132,14 +132,19 @@ func (h *ethHandler) handleBlockBroadcast(peer *eth.Peer, block *types.Block, td
 		trueTD   = new(big.Int).Sub(td, block.Difficulty())
 	)
 	// Update the peer's total difficulty if better than the previous
-	// MODIFIED by Jakub Pajek (sync peers with same td but different hashes)
+	// MODIFIED by Jakub Pajek BEG (sync peers with same td but different hashes)
 	// ...or if the same and hash has changed.
-	//if _, td := peer.Head(); trueTD.Cmp(td) > 0 {
-	//	peer.SetHead(trueHead, trueTD)
+	/*
+		if _, td := peer.Head(); trueTD.Cmp(td) > 0 {
+			peer.SetHead(trueHead, trueTD)
+			h.chainSync.handlePeerEvent()
+		}
+	*/
 	head, td := peer.Head()
-	if cmp := trueTD.Cmp(td); cmp > 0 || (cmp == 0 && head.Big().Cmp(trueHead.Big()) != 0) {
+	if cmp := trueTD.Cmp(td); cmp > 0 || (cmp == 0 && head.Cmp(trueHead) != 0) {
 		peer.SetHead(trueHead, trueTD, false)
-		h.chainSync.handlePeerEvent(peer)
+		h.chainSync.handlePeerEvent()
 	}
+	// MODIFIED by Jakub Pajek END (sync peers with same td but different hashes)
 	return nil
 }

@@ -358,7 +358,9 @@ func newTestBackend(t *testing.T, n int, gspec *core.Genesis, generator func(i i
 	// Generate blocks for testing
 	db, blocks, _ := core.GenerateChainWithGenesis(gspec, engine, n, generator)
 	txlookupLimit := uint64(0)
-	chain, err := core.NewBlockChain(db, cacheConfig, gspec, nil, engine, vm.Config{}, nil, &txlookupLimit)
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//chain, err := core.NewBlockChain(db, cacheConfig, gspec, nil, engine, vm.Config{}, nil, &txlookupLimit)
+	chain, err := core.NewBlockChain(db, cacheConfig, gspec, nil, engine, vm.Config{}, nil, nil, &txlookupLimit)
 	if err != nil {
 		t.Fatalf("failed to create tester chain: %v", err)
 	}
@@ -488,6 +490,18 @@ func (b testBackend) SubscribeChainEvent(ch chan<- core.ChainEvent) event.Subscr
 	panic("implement me")
 }
 func (b testBackend) SubscribeChainHeadEvent(ch chan<- core.ChainHeadEvent) event.Subscription {
+	panic("implement me")
+}
+
+// ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+func (b testBackend) SubscribeCanonicalBlockEvent(ch chan<- core.CanonicalBlockEvent) event.Subscription {
+	//return b.chain.SubscribeCanonicalBlockEvent(ch)
+	panic("implement me")
+}
+
+// ADDED by Jakub Pajek (subscribe canonical/lost blocks)
+func (b testBackend) SubscribeLostBlockEvent(ch chan<- core.LostBlockEvent) event.Subscription {
+	//return b.chain.SubscribeLostBlockEvent(ch)
 	panic("implement me")
 }
 func (b testBackend) SubscribeChainSideEvent(ch chan<- core.ChainSideEvent) event.Subscription {

@@ -24,9 +24,7 @@ const (
 	MaxGasLimit          uint64 = 0x7fffffffffffffff // Maximum the gas limit (2^63-1).
 	GenesisGasLimit      uint64 = 4712388            // Gas limit of the Genesis block.
 
-	// MODIFIED by Jakub Pajek (zero size extra)
-	//MaximumExtraDataSize  uint64 = 32    // Maximum size extra data may be after Genesis.
-	MaximumExtraDataSize  uint64 = 0     // Maximum size extra data may be after Genesis.
+	MaximumExtraDataSize  uint64 = 32    // Maximum size extra data may be after Genesis.
 	ExpByteGas            uint64 = 10    // Times ceil(log256(exponent)) for the EXP instruction.
 	SloadGas              uint64 = 50    // Multiplied by the number of 32-byte words that are copied (round up) for any *COPY operation and added.
 	CallValueTransferGas  uint64 = 9000  // Paid for CALL when the value transfer is non-zero.
@@ -222,8 +220,9 @@ var (
 	// https://www.desmos.com/calculator/tfvkzctlf0
 	CliqueMinStrikeCount = uint64(100)
 
-	CliqueExtraVanity = int(MaximumExtraDataSize) // Fixed number of extra-data prefix bytes reserved for signer vanity
-	CliqueExtraSeal   = 64 + 1                    // Fixed number of extra-data suffix bytes reserved for signer seal (64 bytes ECDSA signature + 1 byte recovery id)
+	// MODIFIED by Jakub Pajek (zero size extra)
+	CliqueExtraVanity = 0      // Fixed number of extra-data prefix bytes reserved for signer vanity
+	CliqueExtraSeal   = 64 + 1 // Fixed number of extra-data suffix bytes reserved for signer seal (64 bytes ECDSA signature + 1 byte recovery id)
 
 	CliqueExtraVoterMarker  byte = 0xff // Magic value in epoch transition block's extra-data to mark address as a voter
 	CliqueExtraSignerMarker byte = 0xfe // Magic value in epoch transition block's extra-data to mark address as a signer

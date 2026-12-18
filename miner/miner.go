@@ -47,15 +47,12 @@ type Backend interface {
 type Config struct {
 	// MODIFIED by Jakub Pajek (revert require explicit etherbase address)
 	//Etherbase  common.Address `toml:",omitempty"` // Public address for block mining rewards
-	Etherbase  common.Address `toml:",omitempty"` // Public address for block mining rewards (default = first account)
-	Notify     []string       `toml:",omitempty"` // HTTP URL list to be notified of new work packages (only useful in ethash).
-	NotifyFull bool           `toml:",omitempty"` // Notify with pending block headers instead of work packages
-	ExtraData  hexutil.Bytes  `toml:",omitempty"` // Block extra data set by the miner
-	GasFloor   uint64         // Target gas floor for mined blocks.
-	GasCeil    uint64         // Target gas ceiling for mined blocks.
-	GasPrice   *big.Int       // Minimum gas price for mining a transaction
-	Recommit   time.Duration  // The time interval for miner to re-create mining work.
-	Noverify   bool           // Disable remote mining solution verification(only useful in ethash).
+	Etherbase common.Address `toml:",omitempty"` // Public address for block mining rewards (default = first account)
+	ExtraData hexutil.Bytes  `toml:",omitempty"` // Block extra data set by the miner
+	GasFloor  uint64         // Target gas floor for mined blocks.
+	GasCeil   uint64         // Target gas ceiling for mined blocks.
+	GasPrice  *big.Int       // Minimum gas price for mining a transaction
+	Recommit  time.Duration  // The time interval for miner to re-create mining work.
 
 	NewPayloadTimeout time.Duration // The maximum time allowance for creating a new payload
 }
@@ -218,9 +215,20 @@ func (miner *Miner) Hashrate() uint64 {
 }
 
 func (miner *Miner) SetExtra(extra []byte) error {
-	if uint64(len(extra)) > params.MaximumExtraDataSize {
-		return fmt.Errorf("extra exceeds max length. %d > %v", len(extra), params.MaximumExtraDataSize)
+	// MODIFIED by Jakub Pajek BEG (zero size extra)
+	/*
+		if uint64(len(extra)) > params.MaximumExtraDataSize {
+			return fmt.Errorf("extra exceeds max length. %d > %v", len(extra), params.MaximumExtraDataSize)
+		}
+	*/
+	limit := params.MaximumExtraDataSize
+	if miner.worker.chainConfig.Clique != nil {
+		limit = uint64(params.CliqueExtraVanity)
 	}
+	if uint64(len(extra)) > limit {
+		return fmt.Errorf("extra exceeds max length. %d > %v", len(extra), limit)
+	}
+	// MODIFIED by Jakub Pajek END (zero size extra)
 	miner.worker.setExtra(extra)
 	return nil
 }

@@ -45,6 +45,10 @@ const (
 	// The number is referenced from the size of tx pool.
 	txChanSize = 4096
 
+	// ADDED by Jakub Pajek (revert canonical/lost block events)
+	// sealingLogAtDepth is the number of confirmations before logging successful sealing.
+	sealingLogAtDepth = 7
+
 	// chainHeadChanSize is the size of channel listening to ChainHeadEvent.
 	chainHeadChanSize = 10
 
@@ -192,6 +196,8 @@ type worker struct {
 	wg sync.WaitGroup
 
 	current *environment // An environment for current running cycle.
+	// ADDED by Jakub Pajek (revert canonical/lost block events)
+	unconfirmed *unconfirmedBlocks // A set of locally mined blocks pending canonicalness confirmations.
 
 	mu       sync.RWMutex // The lock used to protect the coinbase and extra fields
 	coinbase common.Address
@@ -240,8 +246,6 @@ func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus
 		chain:        eth.BlockChain(),
 		mux:          mux,
 		isLocalBlock: isLocalBlock,
-		localUncles:  make(map[common.Hash]*types.Block),
-		remoteUncles: make(map[common.Hash]*types.Block),
 		// MODIFIED by Jakub Pajek (subscribe canonical/lost blocks)
 		//unconfirmed:  newUnconfirmedBlocks(eth.BlockChain(), sealingLogAtDepth),
 		unconfirmed: newUnconfirmedBlocks(eth.BlockChain(), sealingLogAtDepth, eth.BlockChain().CanoFeed(), eth.BlockChain().LostFeed()),
@@ -455,6 +459,9 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 			commit(commitInterruptNewHead)
 
 		case head := <-w.chainHeadCh:
+			// MEMO by Jakub Pajek (revert canonical/lost block events)
+			// Added by codex here, but doing the shift ininside commit instead (as in original codebase).
+			//w.unconfirmed.Shift(head.Block.NumberU64())
 			clearPending(head.Block.NumberU64())
 			timestamp = time.Now().Unix()
 			commit(commitInterruptNewHead)
@@ -472,7 +479,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 						timer.Reset(recommit)
 						continue
 					}
-					commit(true, commitInterruptResubmit)
+					commit(commitInterruptResubmit)
 				}
 			*/
 			if w.isRunning() {
@@ -482,7 +489,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 					headBlock := w.chain.CurrentBlock()
 					snap, err := poa.Snapshot(w.chain, headBlock.Number.Uint64(), headBlock.Hash(), nil)
 					if err != nil {
-						log.Error("Failed to get clique shapshot", "number", headBlock.Number.Uint64(), "hash", headBlock.Hash(), "err", err)
+						log.Error("Failed to get clique snapshot", "number", headBlock.Number.Uint64(), "hash", headBlock.Hash(), "err", err)
 						continue
 					}
 					cliqueCfg = snap.CurrentConfig()
@@ -498,7 +505,7 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 						timer.Reset(recommit)
 						continue
 					}
-					commit(true, commitInterruptResubmit)
+					commit(commitInterruptResubmit)
 					// If enough stall occured to switch to the voter ring, notify resubmit loop to increase resubmitting
 					// interval in order to give voters enough time to broadcast their offset-delayed blocks.
 					// (Disable this logic if resubmitHook is set in order not to break the TestAdjustIntervalClique test)
@@ -614,16 +621,16 @@ func (w *worker) mainLoop() {
 				// MODIFIED by Jakub Pajek BEG (clique config: variable period)
 				/*
 					if w.chainConfig.Clique != nil && w.chainConfig.Clique.Period == 0 {
-						w.commitWork(nil, true, time.Now().Unix())
+						w.commitWork(nil, time.Now().Unix())
 					}
 				*/
 				if poa := w.poaEngine(); poa != nil {
 					chainHead := w.chain.CurrentBlock()
 					snap, err := poa.Snapshot(w.chain, chainHead.Number.Uint64(), chainHead.Hash(), nil)
 					if err != nil {
-						log.Error("Failed to get clique shapshot", "number", chainHead.Number.Uint64(), "hash", chainHead.Hash(), "err", err)
+						log.Error("Failed to get clique snapshot", "number", chainHead.Number.Uint64(), "hash", chainHead.Hash(), "err", err)
 					} else if snap.CurrentConfig().Period == 0 {
-						w.commitWork(nil, true, time.Now().Unix())
+						w.commitWork(nil, time.Now().Unix())
 					}
 				}
 				// MODIFIED by Jakub Pajek END (clique config: variable period)
@@ -770,6 +777,10 @@ func (w *worker) resultLoop() {
 
 			// Broadcast the block and announce chain insertion event
 			w.mux.Post(core.NewMinedBlockEvent{Block: block})
+
+			// ADDED by Jakub Pajek (revert canonical/lost block events)
+			// Insert the block into the set of pending ones to resultLoop for confirmations
+			w.unconfirmed.Insert(block.NumberU64(), block.Hash())
 
 		case <-w.exitCh:
 			return
@@ -1044,8 +1055,8 @@ func (w *worker) generateWork(params *generateParams) (*types.Block, *big.Int, e
 		}
 	}
 	// MODIFIED by Jakub Pajek (clique static block rewards)
-	//block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, work.unclelist(), work.receipts, params.withdrawals)
-	block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, work.unclelist(), work.receipts, params.withdrawals, false)
+	//block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, nil, work.receipts, params.withdrawals)
+	block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, nil, work.receipts, params.withdrawals, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1140,8 +1151,8 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		env := env.copy()
 		// Withdrawals are set to nil here, because this is only called in PoW.
 		// MODIFIED by Jakub Pajek (clique static block rewards)
-		//block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, env.unclelist(), env.receipts, nil)
-		block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, env.unclelist(), env.receipts, nil, false)
+		//block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, nil, env.receipts, nil)
+		block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, nil, env.receipts, nil, false)
 		if err != nil {
 			return err
 		}
@@ -1149,6 +1160,9 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		if !w.isTTDReached(block.Header()) {
 			select {
 			case w.taskCh <- &task{receipts: env.receipts, state: env.state, block: block, createdAt: time.Now()}:
+				// ADDED by Jakub Pajek (revert canonical/lost block events)
+				w.unconfirmed.Shift(block.NumberU64() - 1)
+
 				fees := totalFees(block, env.receipts)
 				feesInEther := new(big.Float).Quo(new(big.Float).SetInt(fees), big.NewFloat(params.Ether))
 				log.Info("Commit new sealing work", "number", block.Number(), "sealhash", w.engine.SealHash(block.Header()),

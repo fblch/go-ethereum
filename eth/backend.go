@@ -138,16 +138,12 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if err != nil {
 		return nil, err
 	}
-	engine, err := ethconfig.CreateConsensusEngine(chainConfig, chainDb)
+	// MODIFIED by Jakub Pajek (clique options config)
+	//engine, err := ethconfig.CreateConsensusEngine(chainConfig, chainDb)
+	engine, err := ethconfig.CreateConsensusEngine(chainConfig, &config.Clique, chainDb)
 	if err != nil {
 		return nil, err
 	}
-	// ADDED by Jakub Pajek (clique options config)
-	cliqueOptions := config.Clique
-	// MODIFIED by Jakub Pajek (clique options config)
-	//engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, config.Miner.Notify, config.Miner.Noverify, chainDb)
-	engine := ethconfig.CreateConsensusEngine(stack, &ethashConfig, cliqueConfig, &cliqueOptions, config.Miner.Notify, config.Miner.Noverify, chainDb)
-
 	eth := &Ethereum{
 		config:            config,
 		merger:            consensus.NewMerger(chainDb),
@@ -359,7 +355,7 @@ func (s *Ethereum) Etherbase() (eb common.Address, err error) {
 		}
 	}
 	// ADDED by Jakub Pajek END (revert require explicit etherbase address)
-	return common.Address{}, fmt.Errorf("etherbase must be explicitly specified")
+	return common.Address{}, errors.New("etherbase must be explicitly specified")
 }
 
 // isLocalBlock checks whether the specified block is mined
@@ -411,20 +407,29 @@ func (s *Ethereum) shouldPreserve(header *types.Header) bool {
 	// is A, F and G sign the block of round5 and reject the block of opponents
 	// and in the round6, the last available signer B is offline, the whole
 	// network is stuck.
-	if _, ok := s.engine.(*clique.Clique); ok {
+	// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+	//if _, ok := s.engine.(*clique.Clique); ok {
+	if s.cliqueEngine() != nil {
 		return false
 	}
 	return s.isLocalBlock(header)
 }
 
 // ADDED by Jakub Pajek (deterministic fork choice rules)
+func (s *Ethereum) cliqueEngine() *clique.Clique {
+	engine := s.engine
+	if cl, ok := engine.(*beacon.Beacon); ok {
+		engine = cl.InnerEngine()
+	}
+	clique, _ := engine.(*clique.Clique)
+	return clique
+}
+
+// ADDED by Jakub Pajek (deterministic fork choice rules)
 // isDeterministic returns true if deterministic chain reorg rules should
 // be used, which is the case for clique in order to avoid deadlocks.
 func (s *Ethereum) isDeterministic() bool {
-	if _, ok := s.engine.(*clique.Clique); ok {
-		return true
-	}
-	return false
+	return s.cliqueEngine() != nil
 }
 
 // SetEtherbase sets the mining reward address.
@@ -454,15 +459,19 @@ func (s *Ethereum) StartMining() error {
 			log.Error("Cannot start mining without etherbase", "err", err)
 			return fmt.Errorf("etherbase missing: %v", err)
 		}
-		var cli *clique.Clique
-		if c, ok := s.engine.(*clique.Clique); ok {
-			cli = c
-		} else if cl, ok := s.engine.(*beacon.Beacon); ok {
-			if c, ok := cl.InnerEngine().(*clique.Clique); ok {
+		// MODIFIED by Jakub Pajek (deterministic fork choice rules)
+		/*
+			var cli *clique.Clique
+			if c, ok := s.engine.(*clique.Clique); ok {
 				cli = c
+			} else if cl, ok := s.engine.(*beacon.Beacon); ok {
+				if c, ok := cl.InnerEngine().(*clique.Clique); ok {
+					cli = c
+				}
 			}
-		}
-		if cli != nil {
+			if cli != nil {
+		*/
+		if cli := s.cliqueEngine(); cli != nil {
 			wallet, err := s.accountManager.Find(accounts.Account{Address: eb})
 			if wallet == nil || err != nil {
 				log.Error("Etherbase account unavailable locally", "err", err)

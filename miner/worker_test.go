@@ -64,7 +64,9 @@ var (
 
 	// Test transactions
 	pendingTxs []*txpool.Transaction
-	newTxs     []*types.Transaction
+	// MODIFIED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
+	//newTxs []*types.Transaction
+	newTxs []*txpool.Transaction
 
 	testConfig = &Config{
 		Recommit: time.Second,
@@ -126,7 +128,9 @@ func init() {
 		Gas:      params.TxGas,
 		GasPrice: big.NewInt(params.InitialBaseFee),
 	})
-	newTxs = append(newTxs, tx2)
+	// MODIFIED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
+	//newTxs = append(newTxs, tx2)
+	newTxs = append(newTxs, &txpool.Transaction{Tx: tx2})
 }
 
 // testWorkerBackend implements worker.Backend interfaces and wraps all information needed during the testing.
@@ -202,37 +206,17 @@ func TestGenerateAndImportBlock(t *testing.T) {
 		db     = rawdb.NewMemoryDatabase()
 		config = *params.AllCliqueProtocolChanges
 	)
-	if isClique {
-		chainConfig = *params.AllCliqueProtocolChanges
-		// MODIFIED by Jakub Pajek (clique config: variable period)
-		//chainConfig.Clique = &params.CliqueConfig{Period: 1, Epoch: 30000}
-		chainConfig.Clique = []params.CliqueConfigEntry{
-			{
-				Period: 1,
-				// MODIFIED by Jakub Pajek (clique params)
-				Epoch: params.CliqueEpoch,
-				// ADDED by Jakub Pajek (clique config: block reward)
-				BlockReward: params.CliqueBlockReward,
-				// ADDED by Jakub Pajek (clique config: voting rule)
-				VotingRule: params.CliqueVotingRule,
-				// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
-				VotingRulePrivHardFork2: params.CliqueVotingRule,
-				// ADDED by Jakub Pajek (clique config: min stall period)
-				MinStallPeriod: params.CliqueMinStallPeriod,
-				// ADDED by Jakub Pajek (clique config: min offline time)
-				MinOfflineTime: params.CliqueMinOfflineTime,
-				// ADDED by Jakub Pajek (clique config: min strike count)
-				MinStrikeCount: params.CliqueMinStrikeCount,
-			},
-		}
-		// MODIFIED by Jakub Pajek (clique options config)
-		//engine = clique.New(chainConfig.Clique, db)
-		engine = clique.New(chainConfig.Clique, clique.Config{VoterMode: true}, db)
-	} else {
-		chainConfig = *params.AllEthashProtocolChanges
-		engine = ethash.NewFaker()
-	}
-	w, b := newTestWorker(t, &chainConfig, engine, db, 0)
+	// MODIFIED by Jakub Pajek BEG (clique config: variable period)
+	/*
+		config.Clique = &params.CliqueConfig{Period: 1, Epoch: 30000}
+		engine := clique.New(config.Clique, db)
+	*/
+	config.Clique = append(params.CliqueConfig(nil), config.Clique...)
+	config.Clique[0].Period = 1
+	engine := clique.New(config.Clique, clique.Config{VoterMode: true}, db)
+	// MODIFIED by Jakub Pajek END (clique config: variable period)
+
+	w, b := newTestWorker(t, &config, engine, db, 0)
 	defer w.close()
 
 	// This test chain imports the mined blocks.
@@ -250,10 +234,18 @@ func TestGenerateAndImportBlock(t *testing.T) {
 	sub := w.mux.Subscribe(core.NewMinedBlockEvent{})
 	defer sub.Unsubscribe()
 
+	// ADDED by Jakub Pajek BEG (revert canonical/lost block events)
+	confirmed := make(chan core.CanonicalBlockEvent, 1)
+	confirmationSub := b.chain.SubscribeCanonicalBlockEvent(confirmed)
+	defer confirmationSub.Unsubscribe()
+	// ADDED by Jakub Pajek END (revert canonical/lost block events)
+
 	// Start mining!
 	w.start()
 
-	for i := 0; i < 5; i++ {
+	// MODIFIED by Jakub Pajek (revert canonical/lost block events)
+	//for i := 0; i < 5; i++ {
+	for i := 0; i <= sealingLogAtDepth; i++ {
 		b.txPool.Add([]*txpool.Transaction{{Tx: b.newRandomTx(true)}}, true, false)
 		b.txPool.Add([]*txpool.Transaction{{Tx: b.newRandomTx(false)}}, true, false)
 
@@ -267,6 +259,16 @@ func TestGenerateAndImportBlock(t *testing.T) {
 			t.Fatalf("timeout")
 		}
 	}
+	// ADDED by Jakub Pajek BEG (revert canonical/lost block events)
+	select {
+	case ev := <-confirmed:
+		if want := chain.GetCanonicalHash(1); ev.Hash != want {
+			t.Fatalf("confirmed block %s, want %s", ev.Hash, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing canonical block event")
+	}
+	// ADDED by Jakub Pajek END (revert canonical/lost block events)
 }
 
 func TestEmptyWorkEthash(t *testing.T) {
@@ -308,21 +310,19 @@ func testEmptyWork(t *testing.T, chainConfig *params.ChainConfig, engine consens
 	w.start() // Start mining!
 	select {
 	case <-taskCh:
-	case <-time.NewTimer(time.Second).C:
+	case <-time.NewTimer(3 * time.Second).C:
 		t.Error("new task timeout")
 	}
 }
 
-func TestRegenerateMiningBlockEthash(t *testing.T) {
-	testRegenerateMiningBlock(t, ethashChainConfig, ethash.NewFaker())
-}
-
+// ADDED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
 func TestRegenerateMiningBlockClique(t *testing.T) {
 	// MODIFIED by Jakub Pajek (clique options config)
 	//testRegenerateMiningBlock(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
 	testRegenerateMiningBlock(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, clique.Config{VoterMode: true}, rawdb.NewMemoryDatabase()))
 }
 
+// ADDED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
 func testRegenerateMiningBlock(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine) {
 	defer engine.Close()
 
@@ -361,16 +361,22 @@ func testRegenerateMiningBlock(t *testing.T, chainConfig *params.ChainConfig, en
 	for i := 0; i < 2; i += 1 {
 		select {
 		case <-taskCh:
-		case <-time.NewTimer(time.Second).C:
+		// MODIFIED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
+		//case <-time.NewTimer(time.Second).C:
+		case <-time.NewTimer(3 * time.Second).C:
 			t.Error("new task timeout")
 		}
 	}
-	b.txPool.AddLocals(newTxs)
+	// MODIFIED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
+	//b.txPool.AddLocals(newTxs)
+	b.txPool.Add(newTxs, true, false)
 	time.Sleep(time.Second)
 
 	select {
 	case <-taskCh:
-	case <-time.NewTimer(time.Second).C:
+	// MODIFIED by Jakub Pajek (revert TestRegenerateMiningBlockClique test)
+	//case <-time.NewTimer(time.Second).C:
+	case <-time.NewTimer(3 * time.Second).C:
 		t.Error("new task timeout")
 	}
 }
@@ -497,7 +503,6 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 	// MODIFIED by Jakub Pajek (zero size extra)
 	//w.setExtra([]byte{0x01, 0x02})
 	w.setExtra([]byte{})
-	w.postSideBlock(core.ChainSideEvent{Block: b.uncleBlock})
 
 	w.skipSealHook = func(task *task) bool {
 		return true

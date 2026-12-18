@@ -26,7 +26,7 @@ import (
 	"math"
 	"math/big"
 	"math/rand"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,6 +36,7 @@ import (
 	lru "github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/misc"
+	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -575,19 +576,11 @@ func (c *Clique) verifyHeader(chain consensus.ChainHeaderReader, header *types.H
 	if header.GasUsed > header.GasLimit {
 		return fmt.Errorf("invalid gasUsed: have %d, gasLimit %d", header.GasUsed, header.GasLimit)
 	}
-	if chain.Config().IsShanghai(header.Time) {
-		return fmt.Errorf("clique does not support shanghai fork")
+	if chain.Config().IsShanghai(header.Number, header.Time) {
+		return errors.New("clique does not support shanghai fork")
 	}
-	// Verify the non-existence of withdrawalsHash.
-	if header.WithdrawalsHash != nil {
-		return fmt.Errorf("invalid withdrawalsHash: have %x, expected nil", header.WithdrawalsHash)
-	}
-	if chain.Config().IsCancun(header.Time) {
-		return fmt.Errorf("clique does not support cancun fork")
-	}
-	// Verify the non-existence of excessDataGas
-	if header.ExcessDataGas != nil {
-		return fmt.Errorf("invalid excessDataGas: have %d, expected nil", header.ExcessDataGas)
+	if chain.Config().IsCancun(header.Number, header.Time) {
+		return errors.New("clique does not support cancun fork")
 	}
 	// All basic checks passed, verify cascading fields
 	return c.verifyCascadingFields(chain, header, parents)
@@ -1091,7 +1084,7 @@ func (c *Clique) Prepare(chain consensus.ChainHeaderReader, header *types.Header
 				// pending and not-yet-voted-on proposals.
 				// Iterating the proposals map using the range statement above causes the addresses slice to be
 				// in a pseudo-random order. Sort it to speed up voting.
-				sort.Sort(addressesAscending(addresses))
+				slices.SortFunc(addresses, common.Address.Cmp)
 				proposalCount = params.CliqueMaxVoteCount
 			}
 			for i := 0; i < proposalCount; i++ {
@@ -1695,9 +1688,6 @@ func encodeSigHeader(w io.Writer, header *types.Header) {
 	}
 	if header.WithdrawalsHash != nil {
 		panic("unexpected withdrawal hash value in clique")
-	}
-	if header.ExcessDataGas != nil {
-		panic("unexpected excess data gas value in clique")
 	}
 	if err := rlp.Encode(w, enc); err != nil {
 		panic("can't encode: " + err.Error())

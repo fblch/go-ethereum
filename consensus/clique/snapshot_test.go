@@ -53,9 +53,7 @@ func (ap *testerAccountPool) checkpoint(header *types.Header, signers []string) 
 	for i, signer := range signers {
 		auths[i] = ap.address(signer)
 	}
-	// MODIFIED by Jakub Pajek (clique permissions)
-	//sort.Sort(signersAscending(auths))
-	sort.Sort(addressesAscending(auths))
+	slices.SortFunc(auths, common.Address.Cmp)
 	for i, auth := range auths {
 		// MODIFIED by Jakub Pajek BEG (clique permissions)
 		//copy(header.Extra[extraVanity+i*common.AddressLength:], auth.Bytes())

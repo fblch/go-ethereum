@@ -11,12 +11,12 @@ Pod::Spec.new do |spec|
   
       spec.platform = :ios
     spec.ios.deployment_target  = '9.0'
-      spec.ios.vendored_frameworks = 'Frameworks/Geth.framework'
+      spec.ios.vendored_frameworks = 'Frameworks/Geth.xcframework'
   
       spec.prepare_command = <<-CMD
       curl https://gethstore.blob.core.windows.net/builds/{{.Archive}}.tar.gz | tar -xvz
       mkdir Frameworks
-      mv {{.Archive}}/Geth.framework Frameworks
+      mv {{.Archive}}/Geth.xcframework Frameworks
       rm -rf {{.Archive}}
     CMD
   end

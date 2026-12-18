@@ -85,76 +85,6 @@ var (
 		ShanghaiTime:                  newUint64(1677557088),
 		Ethash:                        new(EthashConfig),
 	}
-
-	// SepoliaTrustedCheckpoint contains the light client trusted checkpoint for the Sepolia test network.
-	SepoliaTrustedCheckpoint = &TrustedCheckpoint{
-		SectionIndex: 55,
-		SectionHead:  common.HexToHash("0xb70ea113ab4db9d6e015c5b55d486713f60c40bda666121914a71ce3aec53a75"),
-		CHTRoot:      common.HexToHash("0x206456d8847b66aaf427ed551f55e24cff90241bdb0a02583c761bf8164f78e4"),
-		BloomRoot:    common.HexToHash("0x4369228d59a8fe285fee874c636531091e659b3b1294bb978eb159860a1cede2"),
-	}
-
-	// RinkebyChainConfig contains the chain parameters to run a node on the Rinkeby test network.
-	RinkebyChainConfig = &ChainConfig{
-		ChainID: big.NewInt(4),
-		// ADDED by Jakub Pajek (chain config: refundable fees)
-		RefundableFees:      false,
-		HomesteadBlock:      big.NewInt(1),
-		DAOForkBlock:        nil,
-		DAOForkSupport:      true,
-		EIP150Block:         big.NewInt(2),
-		EIP155Block:         big.NewInt(3),
-		EIP158Block:         big.NewInt(3),
-		ByzantiumBlock:      big.NewInt(1_035_301),
-		ConstantinopleBlock: big.NewInt(3_660_663),
-		PetersburgBlock:     big.NewInt(4_321_234),
-		IstanbulBlock:       big.NewInt(5_435_345),
-		MuirGlacierBlock:    nil,
-		BerlinBlock:         big.NewInt(8_290_928),
-		LondonBlock:         big.NewInt(8_897_988),
-		ArrowGlacierBlock:   nil,
-		// MODIFIED by Jakub Pajek (clique config: variable period)
-		//Clique: &CliqueConfig{
-		Clique: []CliqueConfigEntry{
-			{
-				Period: 15,
-				Epoch:  30000,
-				// ADDED by Jakub Pajek (clique config: block reward)
-				BlockReward: big.NewInt(0),
-				// ADDED by Jakub Pajek (clique config: voting rule)
-				VotingRule: 2, // Set to "majority"
-				// ADDED by Jakub Pajek (hard fork: HF2: voting rule change)
-				VotingRulePrivHardFork2: 2, // Set to "majority"
-				// ADDED by Jakub Pajek (clique config: min stall period)
-				MinStallPeriod: math.MaxUint64 / 2, // Set to some high value to disable
-				// ADDED by Jakub Pajek (clique config: min offline time)
-				MinOfflineTime: math.MaxUint64 / 2, // Set to some high value to disable
-				// ADDED by Jakub Pajek (clique config: min strike count)
-				MinStrikeCount: math.MaxUint64 / 2, // Set to some high value to disable
-			},
-		},
-	}
-
-	// RinkebyTrustedCheckpoint contains the light client trusted checkpoint for the Rinkeby test network.
-	RinkebyTrustedCheckpoint = &TrustedCheckpoint{
-		SectionIndex: 373,
-		SectionHead:  common.HexToHash("0x09f6d8f0d08d61025ccf4578dc214220b78013841470d445ed86faab4a5a885a"),
-		CHTRoot:      common.HexToHash("0xef72902b944a111e9fdfee5fb69a5e46f68bf11a1f0bd430321f92d6b66987df"),
-		BloomRoot:    common.HexToHash("0xd0120268729c51dd6fa2714f7f88527adfecbdb08592c671233ad2e0ad7cd835"),
-	}
-
-	// RinkebyCheckpointOracle contains a set of configs for the Rinkeby test network oracle.
-	RinkebyCheckpointOracle = &CheckpointOracleConfig{
-		Address: common.HexToAddress("0xebe8eFA441B9302A0d7eaECc277c09d20D684540"),
-		Signers: []common.Address{
-			common.HexToAddress("0xd9c9cd5f6779558b6e0ed4e6acf6b1947e7fa1f3"), // Peter
-			common.HexToAddress("0x78d1aD571A1A09D60D9BBf25894b44e4C8859595"), // Martin
-			common.HexToAddress("0x286834935f4A8Cfb4FF4C77D5770C2775aE2b0E7"), // Zsolt
-			common.HexToAddress("0xb86e2B0Ab5A4B1373e40c51A7C712c70Ba2f9f8E"), // Gary
-		},
-		Threshold: 2,
-	}
-
 	// GoerliChainConfig contains the chain parameters to run a node on the Görli test network.
 	GoerliChainConfig = &ChainConfig{
 		ChainID: big.NewInt(5),
@@ -236,20 +166,25 @@ var (
 	}
 
 	AllDevChainProtocolChanges = &ChainConfig{
-		ChainID:                       big.NewInt(1337),
-		HomesteadBlock:                big.NewInt(0),
-		EIP150Block:                   big.NewInt(0),
-		EIP155Block:                   big.NewInt(0),
-		EIP158Block:                   big.NewInt(0),
-		ByzantiumBlock:                big.NewInt(0),
-		ConstantinopleBlock:           big.NewInt(0),
-		PetersburgBlock:               big.NewInt(0),
-		IstanbulBlock:                 big.NewInt(0),
-		MuirGlacierBlock:              big.NewInt(0),
-		BerlinBlock:                   big.NewInt(0),
-		LondonBlock:                   big.NewInt(0),
-		ArrowGlacierBlock:             big.NewInt(0),
-		GrayGlacierBlock:              big.NewInt(0),
+		ChainID:             big.NewInt(1337),
+		HomesteadBlock:      big.NewInt(0),
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		ArrowGlacierBlock:   big.NewInt(0),
+		GrayGlacierBlock:    big.NewInt(0),
+		// ADDED by Jakub Pajek BEG (hard fork: list)
+		PrivateHardFork1Block: nil,
+		PrivateHardFork2Block: nil,
+		PrivateHardFork3Block: nil,
+		// ADDED by Jakub Pajek END (hard fork: list)
 		ShanghaiTime:                  newUint64(0),
 		TerminalTotalDifficulty:       big.NewInt(0),
 		TerminalTotalDifficultyPassed: true,
@@ -462,7 +397,8 @@ type ChainConfig struct {
 	Ethash *EthashConfig `json:"ethash,omitempty"`
 	// MODIFIED by Jakub Pajek (clique config: variable period)
 	//Clique *CliqueConfig `json:"clique,omitempty"`
-	Clique CliqueConfig `json:"clique,omitempty"`
+	Clique    CliqueConfig `json:"clique,omitempty"`
+	IsDevMode bool         `json:"isDev,omitempty"`
 }
 
 // EthashConfig is the consensus engine configs for proof-of-work based sealing.
@@ -1096,6 +1032,7 @@ type Rules struct {
 	// ADDED by Jakub Pajek (hard fork: list)
 	IsPrivateHardFork1, IsPrivateHardFork2, IsPrivateHardFork3 bool
 	IsMerge, IsShanghai, IsCancun, IsPrague                    bool
+	IsVerkle                                                   bool
 }
 
 // Rules ensures c's ChainID is not nil.
@@ -1122,8 +1059,9 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		IsPrivateHardFork3: c.IsPrivateHardFork3(num),
 		// ADDED by Jakub Pajek END (hard fork: list)
 		IsMerge:    isMerge,
-		IsShanghai: c.IsShanghai(timestamp),
-		IsCancun:   c.IsCancun(timestamp),
-		IsPrague:   c.IsPrague(timestamp),
+		IsShanghai: c.IsShanghai(num, timestamp),
+		IsCancun:   c.IsCancun(num, timestamp),
+		IsPrague:   c.IsPrague(num, timestamp),
+		IsVerkle:   c.IsVerkle(num, timestamp),
 	}
 }

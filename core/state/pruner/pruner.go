@@ -266,7 +266,7 @@ func (p *Pruner) Prune(root common.Hash) error {
 	// entire trie.
 	if !rawdb.HasLegacyTrieNode(p.db, root) {
 		// MEMO by Jakub Pajek (clique special case)
-		// The special case is for clique based networks(rinkeby, goerli
+		// The special case is for clique based networks(goerli
 		// and some other private networks), it's possible that two
 		// consecutive blocks will have same root. In this case snapshot
 		// difflayer won't be created. So HEAD-127 may not paired with

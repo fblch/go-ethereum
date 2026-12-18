@@ -81,12 +81,12 @@ func (n *upnp) ExternalIP() (addr net.IP, err error) {
 	return ip, nil
 }
 
-func (n *upnp) AddMapping(protocol string, extport, intport int, desc string, lifetime time.Duration) error {
+func (n *upnp) AddMapping(protocol string, extport, intport int, desc string, lifetime time.Duration) (uint16, error) {
 	// MODIFIED by Jakub Pajek BEG (x/mobile: Calling net.Interfaces() fails on Android SDK 30+)
 	/*
 		ip, err := n.internalAddress()
 		if err != nil {
-			return nil // TODO: Shouldn't we return the error?
+			return 0, nil // TODO: Shouldn't we return the error?
 		}
 	*/
 	var ip net.IP
@@ -94,7 +94,7 @@ func (n *upnp) AddMapping(protocol string, extport, intport int, desc string, li
 		var err error
 		ip, err = n.internalAddress(false)
 		if err != nil {
-			return nil // TODO: Shouldn't we return the error?
+			return 0, nil // TODO: Shouldn't we return the error?
 		}
 	} else {
 		ip = n.local
@@ -104,7 +104,7 @@ func (n *upnp) AddMapping(protocol string, extport, intport int, desc string, li
 	lifetimeS := uint32(lifetime / time.Second)
 	n.DeleteMapping(protocol, extport, intport)
 
-	err = n.withRateLimit(func() error {
+	err := n.withRateLimit(func() error {
 		return n.client.AddPortMapping("", uint16(extport), protocol, uint16(intport), ip.String(), true, desc, lifetimeS)
 	})
 	if err == nil {
